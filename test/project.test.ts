@@ -74,3 +74,17 @@ describe("cli", () => {
     expect(await proc.exited).toBe(1);
   });
 });
+
+describe("options override config", () => {
+  test("jsxStyleProps / jsxFramework options reach the Panda config", async () => {
+    const project = await createPandatailProject({
+      css: "app.css",
+      cwd: FIXTURE,
+      outdir: join(out, "c", "styled-system"),
+      jsxStyleProps: "minimal",
+      jsxFramework: "preact",
+    });
+    expect(project.config.jsxStyleProps).toBe("minimal");
+    expect(project.config.jsxFramework).toBe("preact");
+  });
+});

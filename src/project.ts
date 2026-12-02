@@ -27,6 +27,23 @@ export interface PandatailOptions {
   exclude?: string[];
   /** Where generated code goes. Defaults to the config's `outdir`, else `styled-system`. */
   outdir?: string;
+  /**
+   * Panda `jsxFramework` (default `"react"`). Required for JSX style props and
+   * the generated `styled-system/jsx` factory. `false` disables JSX codegen.
+   */
+  jsxFramework?: "react" | "solid" | "preact" | "vue" | "qwik" | false;
+  /** Allow style props on JSX components, e.g. `<Box bg="brand.500" p="4" />`. Panda defaults to true. */
+  jsxStyleProps?: "all" | "minimal" | "none";
+  /** Emit Panda's CSS reset. Default false (Tailwind ships preflight). */
+  preflight?: boolean;
+  /** Panda `importMap`; where generated modules are imported from. */
+  importMap?: string | Record<string, string>;
+  /** Class name prefix. */
+  prefix?: string;
+  /** Hash class names and CSS variables. */
+  hash?: boolean | { cssVar?: boolean; className?: boolean };
+  /** Minify the generated stylesheet. */
+  minify?: boolean;
 }
 
 export interface PandatailProject {
@@ -86,10 +103,23 @@ export async function createPandatailProject(opts: PandatailOptions): Promise<Pa
     cwd,
     preflight: false, // Tailwind already ships preflight
     jsxFramework: "react",
+    jsxStyleProps: "all",
     outdir: "styled-system",
   };
   const finalOverrides: AnyConfig = { include, exclude, cwd };
-  if (opts.outdir) finalOverrides.outdir = opts.outdir;
+  // Explicit options beat everything, including the user's config file.
+  for (const key of [
+    "outdir",
+    "jsxFramework",
+    "jsxStyleProps",
+    "preflight",
+    "importMap",
+    "prefix",
+    "hash",
+    "minify",
+  ] as const) {
+    if (opts[key] !== undefined) finalOverrides[key] = opts[key];
+  }
 
   // Lowest → highest precedence. Tailwind's preset sits above any user
   // presets (so `@theme` wins over e.g. preset-panda) but below the user's own

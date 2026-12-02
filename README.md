@@ -50,6 +50,29 @@ pandatail watch   --css src/app.css            # rebuild on change
 
 Import the generated `styled-system/styles.css` after Tailwind's CSS.
 
+## Vite plugin
+
+Runs codegen and the stylesheet before your modules build, then watches CSS, config and source files during `vite dev`.
+
+```ts
+// vite.config.ts
+import { pandatail } from "@dmisdm/pandatail/vite";
+
+export default {
+  plugins: [
+    pandatail({
+      css: "src/app.css",
+      jsxStyleProps: "all", // <Box bg="brand.500" p="4" />
+      jsxFramework: "react",
+    }),
+  ],
+};
+```
+
+Options: everything `createPandatailProject` takes (`css`, `config`, `include`, `exclude`, `outdir`, `jsxFramework`,
+`jsxStyleProps`, `preflight`, `importMap`, `prefix`, `hash`, `minify`), plus `outfile` and `verbose`. Explicit options win over a
+`config` file. Import `styled-system/styles.css` after Tailwind's CSS. A change to the entry CSS or config reloads the project and the page.
+
 ## What maps, and what doesn't
 
 | Tailwind | Panda |
@@ -79,7 +102,7 @@ Prefer your own `panda.config.ts`? `tailwindPreset({ cssPath })` is async and re
 
 ## Limitations
 
-- No PostCSS/Vite plugin yet: run the CLI (`watch` for dev).
+- No PostCSS plugin yet; use the Vite plugin or the CLI (`watch` for dev).
 - `@theme` changes need a rebuild; `watch` reloads the whole project when the CSS or config changes.
 - Panda's cascade layers (`reset, base, tokens, recipes, utilities`) are separate from Tailwind's; check ordering if both emit a `utilities` layer.
 

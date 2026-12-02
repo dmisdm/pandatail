@@ -1,113 +1,89 @@
-# pandatail
+# @dmisdm/pandatail
 
-A **PandaCSS preset** that mirrors every token in your Tailwind v4
-`@theme { … }` block into typed Panda style props.
+Use your Tailwind v4 stylesheet as the **only** config for [Panda CSS](https://panda-css.com).
 
-## Install
+`@theme` becomes Panda tokens (still pointing at Tailwind's CSS variables, so both engines agree),
+`@source` becomes Panda's `include`/`exclude`, and `@custom-variant` becomes Panda conditions.
+No `panda.config.ts` required. You get Panda's typed `css()`, recipes and slot recipes alongside Tailwind utilities.
 
+```css
+/* src/app.css */
+@import "tailwindcss";
+@source "../ui";
+@source not "../ui/legacy.tsx";
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant hocus { &:hover, &:focus { @slot; } }
+@theme { --color-brand-500: oklch(0.62 0.21 260); --radius-pill: 999px; }
 ```
-npm install -D @dmisdm/pandatail
-```
-
-Then install Panda itself if you don't have it:
-
-```sh
-npm install -D @pandacss/dev
-npx panda init --postcss
-```
-
-- Tailwind owns the values; Panda owns the typed API. There is **no value
-  duplication** — every Panda token resolves to `var(--<tailwind-name>)`.
-- Default Tailwind palettes (`blue.500`, `mauve.300`, …) and your custom
-  `@theme` additions (`brand.500`, `--radius-pill`, …) are typed
-  automatically.
-- Tailwind utilities and Panda style props coexist in the same JSX. Refactor
-  one side at a time.
 
 ```tsx
-// CSS — your @theme block is the single source of truth
-@import "tailwindcss";
-@theme {
-  --color-brand-500: oklch(0.62 0.21 260);
-  --radius-pill: 999px;
-}
-
-// TSX — Panda autocomplete & TS errors against the same tokens
-<tw.span bg="brand.500" rounded="pill" px={3} py={1} color="white">
-  New release
-</tw.span>
+import { css } from "./styled-system/css";
+css({ bg: "brand.500", rounded: "pill", _hocus: { p: 2 }, _dark: { bg: "blue.900" } });
 ```
 
-Tailwind v4 (`tailwindcss@^4`) is a peer dependency and is loaded from your
-existing setup — the preset doesn't require its own copy.
+## Requirements
 
-## Configure
-
-```ts
-// panda.config.ts
-import { defineConfig } from "@pandacss/dev";
-import { tailwindPresetSync } from "@dmisdm/pandatail";
-
-export default defineConfig({
-  preflight: false, // Tailwind already ships preflight
-  jsxFramework: "react",
-  presets: [
-    "@pandacss/preset-base",
-    tailwindPresetSync({ cssPath: "./src/tailwind.css" }),
-  ],
-  include: ["./src/**/*.{ts,tsx}"],
-  outdir: "styled-system",
-});
-```
-
-Then:
+Panda v2 (ESM, Node >= 22) and Tailwind v4.
 
 ```sh
-npx panda codegen
+npm i -D @dmisdm/pandatail @pandacss/dev @pandacss/compiler @pandacss/config \
+  @pandacss/preset-base @pandacss/compiler-shared tailwindcss
 ```
 
-## How it works
+## CLI
 
-The preset reads your Tailwind entry CSS, finds every `--*` token inside
-`@theme { … }` blocks (including the ones Tailwind itself ships in
-`tailwindcss/theme.css`), and registers each one as a Panda token whose value
-is a `var()` reference back to the CSS variable.
+```sh
+pandatail build   --css src/app.css            # codegen + stylesheet (default)
+pandatail codegen --css src/app.css            # styled-system/ only
+pandatail cssgen  --css src/app.css -o out.css # stylesheet only
+pandatail watch   --css src/app.css            # rebuild on change
+```
 
-Namespaces map to Panda categories:
+| Option | Meaning |
+| --- | --- |
+| `-c, --css` | Tailwind entry stylesheet (required) |
+| `-o, --out` | Output CSS file (default `<outdir>/styles.css`) |
+| `--config` | Optional `panda.config.ts`, merged on top |
+| `--outdir` | Codegen dir (default `styled-system`; keep the last segment `styled-system` or set `importMap` in your config) |
+| `-i, --include` | Source glob, repeatable. Replaces the defaults |
+| `--cwd` | Project root |
 
-| Tailwind namespace | Panda category                      |
-| ------------------ | ----------------------------------- |
-| `--color-*`        | `colors`                            |
-| `--spacing-*`      | `spacing` + `sizes`                 |
-| `--radius-*`       | `radii`                             |
-| `--shadow-*`       | `shadows`                           |
-| `--text-*`         | `fontSizes`                         |
-| `--font-*`         | `fonts`                             |
-| `--font-weight-*`  | `fontWeights`                       |
-| `--leading-*`      | `lineHeights`                       |
-| `--tracking-*`     | `letterSpacings`                    |
-| `--breakpoint-*`   | `theme.breakpoints` (media queries) |
-| `--container-*`    | `sizes`                             |
+Import the generated `styled-system/styles.css` after Tailwind's CSS.
 
-Tailwind derives numeric scales (`p-4`, `leading-6`) from the single
-`--spacing` token; the preset synthesises those steps into Panda's
-`spacing`, `sizes`, and `lineHeights` categories so the typed APIs match
-Tailwind's coverage.
+## What maps, and what doesn't
 
-## API
+| Tailwind | Panda |
+| --- | --- |
+| `@theme` | `theme.tokens` + `breakpoints`, as `var(--…)` references |
+| `@source "x"` / `@source not "x"` | `include` / `exclude` |
+| `@custom-variant n (sel);` | `conditions.extend.n` |
+| `@custom-variant n { &:hover, &:focus { @slot } }` | same (single selector or at-rule wrapping one `@slot`) |
+| `@plugin` | loaded for token extraction; plugin-defined utilities are not Panda utilities |
+| `@source inline(...)`, complex `@custom-variant` blocks, `@utility` | warned about, not mapped |
+
+Anything CSS can't express (text styles, recipes, patterns, utilities) goes in an optional
+`panda.config.ts` passed with `--config`. It is merged after Tailwind's tokens, so it wins.
+
+## Programmatic API
 
 ```ts
-import {
-  tailwindPreset, // async — uses Tailwind's design-system loader
-  tailwindPresetSync, // sync — call from panda.config.ts (recommended)
-  extractTokens,
-  extractTokensSync,
-} from "@dmisdm/pandatail";
+import { createPandatailProject, buildProject } from "@dmisdm/pandatail";
+
+const project = await createPandatailProject({ css: "src/app.css", config: "panda.config.ts" });
+const { cssPath, diagnostics } = buildProject(project);
+// project.compiler is a Panda compiler; project.warnings lists unmapped CSS.
 ```
 
-Use `tailwindPresetSync` in `panda.config.ts` — Panda bundles configs to CJS
-and rejects top-level `await`.
+Prefer your own `panda.config.ts`? `tailwindPreset({ cssPath })` is async and returns a normal Panda preset
+(use top-level `await` in the config).
 
-## License
+## Limitations
 
-MIT
+- No PostCSS/Vite plugin yet: run the CLI (`watch` for dev).
+- `@theme` changes need a rebuild; `watch` reloads the whole project when the CSS or config changes.
+- Panda's cascade layers (`reset, base, tokens, recipes, utilities`) are separate from Tailwind's; check ordering if both emit a `utilities` layer.
+
+## Changes in 0.3.0
+
+Breaking: sync API (`tailwindPresetSync`) and the demo site removed; Panda peers are `^2.0.0`.
+Added: config-less compiler (`createPandatailProject`) and the `pandatail` CLI.

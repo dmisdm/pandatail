@@ -1,7 +1,7 @@
 {
   "name": "@dmisdm/pandatail",
-  "version": "0.2.0",
-  "description": "PandaCSS preset that mirrors every token in your Tailwind v4 @theme into typed Panda style props. One source of truth, full TS type safety.",
+  "version": "0.3.0",
+  "description": "Run PandaCSS from a Tailwind v4 stylesheet. Your @theme becomes typed Panda style props, with no panda.config.ts required.",
   "license": "MIT",
   "keywords": [
     "pandacss",
@@ -36,30 +36,36 @@
   ],
   "scripts": {
     "build": "bun run clean && bun run build:js && bun run build:types",
-    "build:js": "bun build src/index.ts --outdir dist --target node --format esm --external @pandacss/dev --external tailwindcss --external postcss",
+    "build:js": "bun build src/index.ts src/cli.ts --outdir dist --target node --format esm --external \"@pandacss/*\" --external tailwindcss --external postcss",
     "build:types": "tsc --project tsconfig.build.json",
     "clean": "rm -rf dist",
     "test": "bun test",
     "prepublishOnly": "bun run test && bun run build"
   },
   "peerDependencies": {
-    "@pandacss/dev": "^1.0.0",
-    "tailwindcss": "^4.0.0"
-  },
-  "peerDependenciesMeta": {
-    "tailwindcss": {
-      "optional": true
-    }
+    "@pandacss/dev": "^2.0.0",
+    "@pandacss/compiler": "^2.0.0",
+    "@pandacss/config": "^2.0.0",
+    "@pandacss/preset-base": "^2.0.0",
+    "tailwindcss": "^4.0.0",
+    "@pandacss/compiler-shared": "^2.0.0"
   },
   "dependencies": {
     "postcss": "^8.4.0"
   },
   "devDependencies": {
-    "@pandacss/dev": "^1.11.1",
+    "@pandacss/dev": "^2.6.0",
     "@tailwindcss/postcss": "^4.3.0",
     "@types/bun": "latest",
     "@types/node": "^25.8.0",
     "tailwindcss": "^4.3.0",
-    "typescript": "^5"
+    "typescript": "^5",
+    "@pandacss/compiler": "^2.6.0",
+    "@pandacss/config": "^2.6.0",
+    "@pandacss/preset-base": "^2.6.0",
+    "@pandacss/compiler-shared": "^2.6.0"
+  },
+  "bin": {
+    "pandatail": "./dist/cli.js"
   }
 }

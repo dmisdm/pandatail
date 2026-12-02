@@ -1,0 +1,13 @@
+@import "tailwindcss";
+@source "./ui";
+@source not "./ui/ignored.tsx";
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant hocus { &:hover, &:focus { @slot; } }
+@custom-variant coarse { @media (pointer: coarse) { @slot; } }
+@custom-variant fancy {
+  &:hover { color: red; @slot; }
+}
+@theme {
+  --color-brand-500: oklch(0.62 0.21 260);
+  --radius-pill: 999px;
+}

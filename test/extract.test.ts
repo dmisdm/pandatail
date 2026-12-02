@@ -42,7 +42,7 @@ describe("tailwindPreset", () => {
     const colors = preset.theme?.tokens?.colors as Record<string, unknown> | undefined;
     expect(colors).toBeDefined();
     const brand = (colors as Record<string, Record<string, { value: string }>>).brand;
-    expect(brand["500"]?.value).toBe("var(--color-brand-500)");
+    expect(brand?.["500"]?.value).toBe("var(--color-brand-500)");
 
     const radii = preset.theme?.tokens?.radii as Record<string, { value: string }>;
     expect(radii.pill?.value).toBe("var(--radius-pill)");

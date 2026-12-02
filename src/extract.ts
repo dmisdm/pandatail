@@ -2,6 +2,7 @@ import { __unstable__loadDesignSystem } from "tailwindcss";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { deriveTokenPath, matchNamespace, type PandaTokenCategory } from "./namespaces";
 import { synthesiseDerivedTokens } from "./derivedScales";
 
@@ -80,8 +81,12 @@ export async function extractTokens(opts: ExtractOptions): Promise<ExtractedToke
       const content = await readFile(path, "utf8");
       return { path, base: dirname(path), content };
     },
-    loadModule: async () => {
-      throw new Error("loadModule is not supported in pandatail extraction");
+    // `@plugin "./x.js"` / `@config`: load the module so anything it adds to
+    // the theme shows up as tokens.
+    loadModule: async (id: string, basedir: string) => {
+      const path = resolveStylesheet(id, basedir);
+      const mod = await import(pathToFileURL(path).href);
+      return { path, base: dirname(path), module: mod.default ?? mod };
     },
   });
 

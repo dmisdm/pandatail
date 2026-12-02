@@ -1,7 +1,9 @@
 import { definePreset } from "@pandacss/dev";
+import { readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { extractTokens, type ExtractedToken } from "./extract";
-import { extractTokensSync } from "./extractSync";
 import type { PandaTokenCategory } from "./namespaces";
+import { scanCss, type CssScan } from "./scanCss";
 
 export interface TailwindPresetOptions {
   /**
@@ -23,32 +25,53 @@ export interface TailwindPresetOptions {
 type TokenTree = { [k: string]: TokenTree | { value: string } };
 
 /**
- * Build a PandaCSS preset whose token layer references the CSS custom
- * properties that Tailwind v4 emits from the user's `@theme` blocks.
- *
- * Tailwind owns the values; Panda owns the typed API. There is no value
- * duplication — every Panda token resolves to `var(--<tailwind-name>)`.
- *
- * Async variant — uses Tailwind's own design-system loader for highest
- * fidelity. Prefer {@link tailwindPresetSync} from inside a Panda config,
- * since Panda bundles configs to CJS and disallows top-level `await`.
+ * Everything pandatail learns from a Tailwind entry stylesheet: the Panda
+ * preset (tokens + conditions) and the project info (`@source`s etc.) that
+ * the config-less compiler uses.
  */
-export async function tailwindPreset(opts: TailwindPresetOptions) {
-  const tokens = await loadTokens(opts);
-  return buildPreset(tokens);
+export interface LoadedTailwind {
+  preset: ReturnType<typeof buildPreset>;
+  scan: CssScan;
+  tokens: ExtractedToken[];
 }
 
 /**
- * Synchronous form of {@link tailwindPreset}. Parses `@theme` blocks via
- * PostCSS instead of invoking Tailwind's loader, so it can be called
- * directly from a `panda.config.ts` without top-level await.
+ * Load a Tailwind v4 stylesheet (via Tailwind's own design-system loader, so
+ * `@import`, `@theme` and `@plugin` behave exactly as they do in Tailwind) and
+ * project it into Panda.
  */
-export function tailwindPresetSync(opts: TailwindPresetOptions) {
-  const tokens = extractTokensSync(opts);
-  return buildPreset(tokens);
+export async function loadTailwind(opts: TailwindPresetOptions): Promise<LoadedTailwind> {
+  let css: string;
+  let base: string;
+  let file: string | undefined;
+  if (opts.css != null) {
+    css = opts.css;
+    base = opts.base ?? process.cwd();
+  } else if (opts.cssPath != null) {
+    file = resolve(opts.cssPath);
+    css = await readFile(file, "utf8");
+    base = dirname(file);
+  } else {
+    throw new Error("pandatail: provide either `css` or `cssPath`");
+  }
+  const tokens = await extractTokens({ css, base });
+  const scan = scanCss({ css, base, file });
+  return { preset: buildPreset(tokens, scan), scan, tokens };
 }
 
-function buildPreset(tokens: ExtractedToken[]) {
+/**
+ * Build a PandaCSS preset whose token layer references the CSS custom
+ * properties that Tailwind v4 emits from the user's `@theme` blocks, and whose
+ * conditions mirror the stylesheet's `@custom-variant`s.
+ *
+ * Tailwind owns the values; Panda owns the typed API. There is no value
+ * duplication: every Panda token resolves to `var(--<tailwind-name>)`.
+ */
+export async function tailwindPreset(opts: TailwindPresetOptions) {
+  return (await loadTailwind(opts)).preset;
+}
+
+function buildPreset(tokens: ExtractedToken[], scan?: CssScan) {
   // Breakpoints feed `theme.breakpoints` (Panda's media-query generator),
   // not `theme.tokens.breakpoints` (typed token references for style props).
   // The two layers don't overlap — split them here.
@@ -68,24 +91,19 @@ function buildPreset(tokens: ExtractedToken[]) {
     theme[category] = buildTree(list, category);
   }
 
-  return definePreset({
+  const preset = definePreset({
     name: "tailwind",
     theme: {
-      tokens: theme as never,
+      tokens: theme as Record<string, any>,
       breakpoints,
     },
   });
-}
-
-async function loadTokens(opts: TailwindPresetOptions): Promise<ExtractedToken[]> {
-  if (opts.css != null) {
-    return extractTokens({ css: opts.css, base: opts.base });
+  // `extend` so a Tailwind `dark` variant overrides preset-base's `dark`
+  // condition rather than replacing the whole conditions map.
+  if (scan && Object.keys(scan.conditions).length > 0) {
+    (preset as { conditions?: unknown }).conditions = { extend: scan.conditions };
   }
-  if (opts.cssPath != null) {
-    const { extractTokensFromFile } = await import("./extract");
-    return extractTokensFromFile(opts.cssPath);
-  }
-  throw new Error("tailwindPreset: provide either `css` or `cssPath`");
+  return preset;
 }
 
 function groupByCategory(

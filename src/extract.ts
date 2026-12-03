@@ -1,30 +1,8 @@
-import { __unstable__loadDesignSystem } from "tailwindcss";
+import { __unstable__loadDesignSystem } from "@tailwindcss/node";
 import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { deriveTokenPath, matchNamespace, type PandaTokenCategory } from "./namespaces";
 import { synthesiseDerivedTokens } from "./derivedScales";
-
-const requireFromHere = createRequire(`${process.cwd()}/__pandatail_anchor__`);
-
-/**
- * Resolve a bare specifier like `tailwindcss` or `tailwindcss/theme` to a
- * concrete CSS file path. Tailwind's design-system loader passes bare ids
- * straight through to `loadStylesheet`, so we have to resolve them ourselves.
- */
-function resolveStylesheet(id: string, basedir: string): string {
-  if (id.startsWith(".") || id.startsWith("/")) {
-    return resolve(basedir, id);
-  }
-  const candidates = [`${id}/index.css`, `${id}.css`, id];
-  for (const candidate of candidates) {
-    try {
-      return requireFromHere.resolve(candidate, { paths: [basedir] });
-    } catch {}
-  }
-  throw new Error(`pandatail: cannot resolve stylesheet '${id}' from ${basedir}`);
-}
 
 /**
  * A single Tailwind theme entry resolved to its CSS-variable reference and
@@ -71,28 +49,27 @@ export interface ExtractOptions {
  * Load a Tailwind v4 design system from CSS source and project its resolved
  * theme into a flat list of {@link ExtractedToken}s ready for Panda.
  */
-export async function extractTokens(opts: ExtractOptions): Promise<ExtractedToken[]> {
-  const base = opts.base ?? process.cwd();
+export async function extractTokens(
+  opts: ExtractOptions,
+): Promise<ExtractedToken[]> {
+  return tokensFromTheme(await loadThemeEntries(opts));
+}
 
-  const ds = await __unstable__loadDesignSystem(opts.css, {
-    base,
-    loadStylesheet: async (id: string, basedir: string) => {
-      const path = resolveStylesheet(id, basedir);
-      const content = await readFile(path, "utf8");
-      return { path, base: dirname(path), content };
-    },
-    // `@plugin "./x.js"` / `@config`: load the module so anything it adds to
-    // the theme shows up as tokens.
-    loadModule: async (id: string, basedir: string) => {
-      const path = resolveStylesheet(id, basedir);
-      const mod = await import(pathToFileURL(path).href);
-      return { path, base: dirname(path), module: mod.default ?? mod };
-    },
-  });
+export async function loadThemeEntries(
+  opts: ExtractOptions,
+): Promise<Map<string, string>> {
+  const base = resolve(opts.base ?? process.cwd());
+  const ds = await __unstable__loadDesignSystem(opts.css, { base });
 
   const themeEntries = new Map<string, string>();
-  for (const [key, entry] of ds.theme.entries()) themeEntries.set(key, entry.value);
+  for (const [key, entry] of ds.theme.entries())
+    themeEntries.set(key, entry.value);
+  return themeEntries;
+}
 
+export function tokensFromTheme(
+  themeEntries: ReadonlyMap<string, string>,
+): ExtractedToken[] {
   const out: ExtractedToken[] = [];
   for (const [key, rawValue] of themeEntries) {
     const matched = matchNamespace(key);

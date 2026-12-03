@@ -1,7 +1,11 @@
 import { definePreset } from "@pandacss/dev";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { extractTokens, type ExtractedToken } from "./extract";
+import {
+  loadThemeEntries,
+  tokensFromTheme,
+  type ExtractedToken,
+} from "./extract";
 import type { PandaTokenCategory } from "./namespaces";
 import { scanCss, type CssScan } from "./scanCss";
 
@@ -40,7 +44,10 @@ export interface LoadedTailwind {
  * `@import`, `@theme` and `@plugin` behave exactly as they do in Tailwind) and
  * project it into Panda.
  */
-export async function loadTailwind(opts: TailwindPresetOptions): Promise<LoadedTailwind> {
+export async function loadTailwind(
+  opts: TailwindPresetOptions,
+  preview = false,
+): Promise<LoadedTailwind> {
   let css: string;
   let base: string;
   let file: string | undefined;
@@ -54,9 +61,17 @@ export async function loadTailwind(opts: TailwindPresetOptions): Promise<LoadedT
   } else {
     throw new Error("pandatail: provide either `css` or `cssPath`");
   }
-  const tokens = await extractTokens({ css, base });
-  const scan = scanCss({ css, base, file });
-  return { preset: buildPreset(tokens, scan), scan, tokens };
+  const theme = await loadThemeEntries({ css, base });
+  const tokens = tokensFromTheme(theme);
+  const variables = preview ? new Map(theme) : undefined;
+  const scan = scanCss({ css, base, file }, variables);
+  const presetTokens = variables
+    ? tokens.map((token) => ({
+        ...token,
+        value: resolvePreviewValue(token.value, variables),
+      }))
+    : tokens;
+  return { preset: buildPreset(presetTokens, scan), scan, tokens };
 }
 
 /**
@@ -69,6 +84,26 @@ export async function loadTailwind(opts: TailwindPresetOptions): Promise<LoadedT
  */
 export async function tailwindPreset(opts: TailwindPresetOptions) {
   return (await loadTailwind(opts)).preset;
+}
+
+function resolvePreviewValue(
+  value: string,
+  variables: ReadonlyMap<string, string>,
+  resolving = new Set<string>(),
+): string {
+  // Expand simple references (including inside calc()), but not quoted text or unresolved aliases.
+  return value.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?<![\w-])var\(\s*(--[\w-]+)\s*\)/gi,
+    (match, name?: string) => {
+      if (name === undefined || resolving.has(name)) return match;
+      const definition = variables.get(name);
+      if (definition === undefined) return match;
+      resolving.add(name);
+      const resolved = resolvePreviewValue(definition, variables, resolving);
+      resolving.delete(name);
+      return resolved;
+    },
+  );
 }
 
 function buildPreset(tokens: ExtractedToken[], scan?: CssScan) {

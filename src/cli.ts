@@ -10,6 +10,7 @@ import {
   type PandatailOptions,
   type PandatailProject,
 } from "./project";
+import { runPandatailStudio } from "./studio";
 
 const HELP = `pandatail: run Panda from a Tailwind v4 stylesheet, no panda.config.ts needed
 
@@ -21,6 +22,7 @@ Commands
   codegen   generate styled-system/ only
   cssgen    write the stylesheet only
   watch     build, then rebuild on change
+  studio    open Panda Studio with live tokens and source usage (Panda >= 2.4)
 
 Options
   -c, --css <file>      Tailwind entry stylesheet (required)
@@ -29,6 +31,8 @@ Options
       --outdir <dir>    generated code directory (default: styled-system)
   -i, --include <glob>  source glob to scan; repeatable
       --cwd <dir>       project root (default: current directory)
+      --port <port>     Studio port (default: 6420)
+      --no-open         print the Studio link without opening a browser
   -h, --help
 `;
 
@@ -42,11 +46,16 @@ async function main() {
       outdir: { type: "string" },
       include: { type: "string", short: "i", multiple: true },
       cwd: { type: "string" },
+      port: { type: "string" },
+      "no-open": { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
   const command = positionals[0] ?? "build";
-  if (values.help || !["build", "codegen", "cssgen", "watch"].includes(command)) {
+  if (
+    values.help ||
+    !["build", "codegen", "cssgen", "watch", "studio"].includes(command)
+  ) {
     console.log(HELP);
     process.exit(values.help ? 0 : 1);
   }
@@ -63,6 +72,14 @@ async function main() {
     outdir: values.outdir,
     include: values.include,
   };
+  if (command === "studio") {
+    process.exitCode = await runPandatailStudio(options, {
+      port: values.port,
+      noOpen: values["no-open"],
+    });
+    return;
+  }
+
   const buildOpts = {
     codegen: command !== "cssgen",
     outfile: command === "codegen" ? (false as const) : values.out,

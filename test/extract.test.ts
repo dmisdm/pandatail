@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { extractTokens, extractTokensFromFile } from "../src/extract";
 import { tailwindPreset } from "../src/preset";
@@ -32,6 +34,44 @@ describe("extractTokens", () => {
       css: `@import "tailwindcss"; @theme { --color-x-1: #fff; }`,
     });
     expect(tokens.some((t) => t.cssVar === "--color-x-1")).toBe(true);
+  });
+
+  test("loads style-only CSS exports and import-only plugins through Tailwind", async () => {
+    const root = await mkdtemp(join(tmpdir(), "pandatail-css-"));
+    try {
+      const base = join(root, "src");
+      const pkg = join(root, "node_modules", "design-tokens");
+      await mkdir(base);
+      await mkdir(join(pkg, "dist"), { recursive: true });
+      await writeFile(
+        join(pkg, "package.json"),
+        JSON.stringify({
+          exports: {
+            ".": { style: "./dist/index.css" },
+            "./plugin": { import: "./dist/plugin.mjs" },
+          },
+        }),
+      );
+      await writeFile(join(pkg, "dist/index.css"), '@import "./theme.css";');
+      await writeFile(
+        join(pkg, "dist/theme.css"),
+        "@theme { --color-package: #123; }",
+      );
+
+      await writeFile(
+        join(pkg, "dist/plugin.mjs"),
+        'export default { handler() {}, config: { theme: { extend: { colors: { plugin: "#456" } } } } };',
+      );
+
+      const tokens = await extractTokens({
+        css: '@import "design-tokens"; @plugin "design-tokens/plugin";',
+        base,
+      });
+      expect(tokens.some((t) => t.cssVar === "--color-package")).toBe(true);
+      expect(tokens.some((t) => t.cssVar === "--color-plugin")).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 

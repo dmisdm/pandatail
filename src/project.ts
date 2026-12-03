@@ -65,12 +65,25 @@ const DEFAULT_EXT = "{js,jsx,ts,tsx,mdx}";
  * Build a Panda compiler in memory from a Tailwind stylesheet, with no
  * `panda.config.ts` required.
  */
-export async function createPandatailProject(opts: PandatailOptions): Promise<PandatailProject> {
+export async function createPandatailProject(
+  opts: PandatailOptions,
+): Promise<PandatailProject> {
+  const project = await resolvePandatailConfig(opts);
+  const compiler = createCompilerFromSnapshot(
+    createConfigSnapshot(project.config as never) as never,
+  );
+  return { compiler, ...project };
+}
+
+export async function resolvePandatailConfig(
+  opts: PandatailOptions,
+  preview = false,
+) {
   const cwd = resolve(opts.cwd ?? process.cwd());
   const cssPath = resolve(cwd, opts.css);
   if (!existsSync(cssPath)) throw new Error(`pandatail: CSS entry not found: ${cssPath}`);
 
-  const tw = await loadTailwind({ cssPath });
+  const tw = await loadTailwind({ cssPath }, preview);
   const dependencies = [...tw.scan.files];
 
   let user: AnyConfig = {};
@@ -134,10 +147,8 @@ export async function createPandatailProject(opts: PandatailOptions): Promise<Pa
   ] as never) as AnyConfig;
 
   const config = applyConfigDefaults(merged, cwd) as AnyConfig;
-  const compiler = createCompilerFromSnapshot(createConfigSnapshot(config as never) as never);
 
   return {
-    compiler,
     config,
     cwd,
     outdir: resolve(cwd, (config.outdir as string | undefined) ?? "styled-system"),

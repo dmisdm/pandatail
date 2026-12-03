@@ -1,4 +1,4 @@
-import postcss, { type AtRule, type Root } from "postcss";
+import postcss, { type AtRule, type Root, type Rule } from "postcss";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
@@ -33,7 +33,10 @@ export interface ScanCssOptions {
  * `tailwindcss` are skipped: they carry no project-specific `@source`s or
  * variants).
  */
-export function scanCss(opts: ScanCssOptions): CssScan {
+export function scanCss(
+  opts: ScanCssOptions,
+  rootVariables?: Map<string, string>,
+): CssScan {
   const out: CssScan = {
     sources: [],
     excludes: [],
@@ -41,11 +44,23 @@ export function scanCss(opts: ScanCssOptions): CssScan {
     warnings: [],
     files: opts.file ? [opts.file] : [],
   };
-  walk(opts.css, opts.base, out, new Set(opts.file ? [opts.file] : []));
+  walk(
+    opts.css,
+    opts.base,
+    out,
+    new Set(opts.file ? [opts.file] : []),
+    rootVariables,
+  );
   return out;
 }
 
-function walk(css: string, base: string, out: CssScan, seen: Set<string>) {
+function walk(
+  css: string,
+  base: string,
+  out: CssScan,
+  seen: Set<string>,
+  rootVariables?: Map<string, string>,
+) {
   let root: Root;
   try {
     root = postcss.parse(css);
@@ -53,7 +68,10 @@ function walk(css: string, base: string, out: CssScan, seen: Set<string>) {
     out.warnings.push(`could not parse CSS in ${base}: ${(e as Error).message}`);
     return;
   }
-  root.walkAtRules((rule) => {
+  root.walk((rule) => {
+    if (rule.type === "rule" && rootVariables)
+      collectRootVariables(rule, rootVariables);
+    if (rule.type !== "atrule") return;
     switch (rule.name) {
       case "import": {
         const id = quoted(rule.params) ?? urlTarget(rule.params);
@@ -62,7 +80,13 @@ function walk(css: string, base: string, out: CssScan, seen: Set<string>) {
         if (seen.has(path) || !existsSync(path)) return;
         seen.add(path);
         out.files.push(path);
-        walk(readFileSync(path, "utf8"), dirname(path), out, seen);
+        walk(
+          readFileSync(path, "utf8"),
+          dirname(path),
+          out,
+          seen,
+          rootVariables,
+        );
         return;
       }
       case "source":
@@ -71,6 +95,18 @@ function walk(css: string, base: string, out: CssScan, seen: Set<string>) {
         return handleCustomVariant(rule, out);
     }
   });
+}
+
+function collectRootVariables(rule: Rule, variables: Map<string, string>) {
+  // Studio has no application DOM. Only approximate its base values, not conditional overrides.
+  let parent = rule.parent;
+  while (parent?.type === "atrule" && parent.name === "layer")
+    parent = parent.parent;
+  if (parent?.type !== "root" || !rule.selectors.includes(":root")) return;
+  for (const node of rule.nodes) {
+    if (node.type === "decl" && node.prop.startsWith("--"))
+      variables.set(node.prop, node.value);
+  }
 }
 
 function handleSource(rule: AtRule, base: string, out: CssScan) {
@@ -115,7 +151,11 @@ function handleCustomVariant(rule: AtRule, out: CssScan) {
 
 function isSlotOnly(node: { nodes?: postcss.ChildNode[] }): boolean {
   const kids = (node.nodes ?? []).filter((n) => n.type !== "comment");
-  return kids.length === 1 && kids[0]!.type === "atrule" && (kids[0] as AtRule).name === "slot";
+  return (
+    kids.length === 1 &&
+    kids[0]!.type === "atrule" &&
+    (kids[0] as AtRule).name === "slot"
+  );
 }
 
 function quoted(params: string): string | null {

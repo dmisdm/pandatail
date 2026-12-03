@@ -27,8 +27,12 @@ Panda v2 (ESM, Node >= 22) and Tailwind v4.
 
 ```sh
 npm i -D @dmisdm/pandatail @pandacss/dev @pandacss/compiler @pandacss/config \
-  @pandacss/preset-base @pandacss/compiler-shared tailwindcss
+  @pandacss/preset-base @pandacss/compiler-shared tailwindcss @tailwindcss/node
 ```
+
+Keep `@tailwindcss/node` on the same version as `tailwindcss` and your Tailwind
+build plugin (such as `@tailwindcss/vite`). Pandatail uses Tailwind's Node adapter to resolve CSS imports and
+load plugins, then reads the resolved theme before Tailwind emits CSS.
 
 ## CLI
 
@@ -37,6 +41,7 @@ pandatail build   --css src/app.css            # codegen + stylesheet (default)
 pandatail codegen --css src/app.css            # styled-system/ only
 pandatail cssgen  --css src/app.css -o out.css # stylesheet only
 pandatail watch   --css src/app.css            # rebuild on change
+pandatail studio  --css src/app.css            # live Panda Studio (Panda >= 2.4)
 ```
 
 | Option | Meaning |
@@ -49,6 +54,18 @@ pandatail watch   --css src/app.css            # rebuild on change
 | `--cwd` | Project root |
 
 Import the generated `styled-system/styles.css` after Tailwind's CSS.
+
+### Panda Studio
+
+`pandatail studio --css src/app.css` opens [Panda Studio](https://panda-css.com/docs/theming/studio)
+with your Tailwind-derived tokens and live usage of Panda styles. It uses Panda's local Studio server
+and accepts `--cwd`, `--include`, `--outdir`, and optional `--config`. It doesn't create a project
+`panda.config.ts` or write build artifacts. Use `--no-open` to print the link, or `--port 3001` to
+choose a port (defaults to `6420`). The link is for local development, not a public URL.
+
+Studio previews resolve simple aliases from `@theme` and unconditional `:root` declarations in local
+stylesheets. They don't run your app's CSS cascade, so conditional overrides and unresolved CSS
+variables may not render. Normal builds still reference Tailwind's variables.
 
 ## Vite plugin
 
@@ -75,14 +92,14 @@ Options: everything `createPandatailProject` takes (`css`, `config`, `include`, 
 
 ## What maps, and what doesn't
 
-| Tailwind | Panda |
-| --- | --- |
-| `@theme` | `theme.tokens` + `breakpoints`, as `var(--…)` references |
-| `@source "x"` / `@source not "x"` | `include` / `exclude` |
-| `@custom-variant n (sel);` | `conditions.extend.n` |
-| `@custom-variant n { &:hover, &:focus { @slot } }` | same (single selector or at-rule wrapping one `@slot`) |
-| `@plugin` | loaded for token extraction; plugin-defined utilities are not Panda utilities |
-| `@source inline(...)`, complex `@custom-variant` blocks, `@utility` | warned about, not mapped |
+| Tailwind                                                            | Panda                                                                         |
+| ------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `@theme`                                                            | `theme.tokens` + `breakpoints`, as `var(--…)` references                      |
+| `@source "x"` / `@source not "x"`                                   | `include` / `exclude`                                                         |
+| `@custom-variant n (sel);`                                          | `conditions.extend.n`                                                         |
+| `@custom-variant n { &:hover, &:focus { @slot } }`                  | same (single selector or at-rule wrapping one `@slot`)                        |
+| `@plugin`                                                           | loaded for token extraction; plugin-defined utilities are not Panda utilities |
+| `@source inline(...)`, complex `@custom-variant` blocks, `@utility` | warned about, not mapped                                                      |
 
 Anything CSS can't express (text styles, recipes, patterns, utilities) goes in an optional
 `panda.config.ts` passed with `--config`. It is merged after Tailwind's tokens, so it wins.
@@ -105,6 +122,10 @@ Prefer your own `panda.config.ts`? `tailwindPreset({ cssPath })` is async and re
 - No PostCSS plugin yet; use the Vite plugin or the CLI (`watch` for dev).
 - `@theme` changes need a rebuild; `watch` reloads the whole project when the CSS or config changes.
 - Panda's cascade layers (`reset, base, tokens, recipes, utilities`) are separate from Tailwind's; check ordering if both emit a `utilities` layer.
+
+## Changes in 0.4.0
+
+Tailwind's Node adapter now resolves stylesheet imports and loads plugins and configs. This supports CSS-only package exports such as `tw-animate-css`. Add the `@tailwindcss/node` peer dependency at the same version as your Tailwind installation.
 
 ## Changes in 0.3.0
 

@@ -1,0 +1,11 @@
+@import "tailwindcss";
+@reference "./styles/design.panda.css";
+
+@theme static {
+  --color-panel: #f4f4f5;
+  --color-panel-foreground: #18181b;
+  --radius-panel: 0.75rem;
+  --shadow-raised: 0 2px 6px #0002;
+  --text-title: 1.5rem;
+  --text-title--line-height: 1.25;
+}

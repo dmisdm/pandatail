@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 import { existsSync, watch } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { checkProject, projectIssues, type CheckResult } from "./check";
+import { formatCheckDiagnostic } from "./diagnostics";
 import {
   buildProject,
   createPandatailProject,
@@ -15,7 +18,8 @@ import { runPandatailStudio } from "./studio";
 const HELP = `pandatail: run Panda from a Tailwind v4 stylesheet, no panda.config.ts needed
 
 Usage
-  pandatail <command> --css <entry.css> [options]
+  pandatail [command] (--css <entry.css> | --shadcn) [options]
+  pandatail lsp [--stdio]
 
 Commands
   build     generate styled-system/ and the stylesheet (default)
@@ -23,9 +27,12 @@ Commands
   cssgen    write the stylesheet only
   watch     build, then rebuild on change
   studio    open Panda Studio with live tokens and source usage (Panda >= 2.4)
+  check     validate the CSS DSL and project usage without writing files
+  lsp       run the Pandatail companion language server over stdio
 
 Options
-  -c, --css <file>      Tailwind entry stylesheet (required)
+  -c, --css <file>      Tailwind entry stylesheet (overrides --shadcn)
+      --shadcn          read the stylesheet from components.json (tailwind.css)
   -o, --out <file>      stylesheet to write (default: <outdir>/styles.css)
       --config <file>   optional panda.config.ts merged on top of the CSS
       --outdir <dir>    generated code directory (default: styled-system)
@@ -33,6 +40,8 @@ Options
       --cwd <dir>       project root (default: current directory)
       --port <port>     Studio port (default: 6420)
       --no-open         print the Studio link without opening a browser
+      --json            print check diagnostics as JSON
+      --warnings-as-errors  fail check if it finds warnings
   -h, --help
 `;
 
@@ -41,6 +50,7 @@ async function main() {
     allowPositionals: true,
     options: {
       css: { type: "string", short: "c" },
+      shadcn: { type: "boolean" },
       out: { type: "string", short: "o" },
       config: { type: "string" },
       outdir: { type: "string" },
@@ -48,30 +58,73 @@ async function main() {
       cwd: { type: "string" },
       port: { type: "string" },
       "no-open": { type: "boolean" },
+      json: { type: "boolean" },
+      "warnings-as-errors": { type: "boolean" },
+      stdio: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   });
   const command = positionals[0] ?? "build";
   if (
     values.help ||
-    !["build", "codegen", "cssgen", "watch", "studio"].includes(command)
+    !["build", "codegen", "cssgen", "watch", "studio", "check", "lsp"].includes(
+      command,
+    )
   ) {
     console.log(HELP);
     process.exit(values.help ? 0 : 1);
   }
-  if (!values.css) {
-    console.error("pandatail: --css <entry.css> is required\n");
-    console.error(HELP);
-    process.exit(1);
+  if (command === "lsp") {
+    const { runLanguageServer } = await import("./languageServer");
+    runLanguageServer();
+    return;
   }
-
-  const options: PandatailOptions = {
-    css: values.css,
+  const entry = () =>
+    values.css ?? (values.shadcn ? readShadcnCss(values.cwd) : undefined);
+  const projectOptions = {
     cwd: values.cwd,
     config: values.config,
     outdir: values.outdir,
     include: values.include,
   };
+  if (command === "check") {
+    let result: CheckResult;
+    try {
+      const css = await entry();
+      if (!css) throw new Error("--css <entry.css> or --shadcn is required");
+      result = await checkProject({ ...projectOptions, css });
+    } catch (error) {
+      const file =
+        values.shadcn && values.css === undefined
+          ? resolve(values.cwd ?? process.cwd(), "components.json")
+          : undefined;
+      result = { files: [], diagnostics: projectIssues(error, file) };
+    }
+    if (values.json) console.log(JSON.stringify(result, null, 2));
+    else {
+      for (const issue of result.diagnostics)
+        console.error(formatCheckDiagnostic(issue));
+      console.log(
+        `pandatail: checked ${result.files.length} source file(s); ${result.diagnostics.length} diagnostic(s)`,
+      );
+    }
+    process.exitCode = result.diagnostics.some(
+      (issue) =>
+        issue.severity === "error" ||
+        (values["warnings-as-errors"] && issue.severity === "warning"),
+    )
+      ? 1
+      : 0;
+    return;
+  }
+  const css = await entry();
+  if (!css) {
+    console.error("pandatail: --css <entry.css> or --shadcn is required\n");
+    console.error(HELP);
+    process.exit(1);
+  }
+
+  const options: PandatailOptions = { ...projectOptions, css };
   if (command === "studio") {
     process.exitCode = await runPandatailStudio(options, {
       port: values.port,
@@ -129,13 +182,41 @@ async function main() {
   await new Promise(() => {});
 }
 
+async function readShadcnCss(cwd = process.cwd()): Promise<string> {
+  const file = resolve(cwd, "components.json");
+  const source = await readFile(file, "utf8").catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      throw new Error(
+        `--shadcn could not find ${file}. Set --cwd to the shadcn workspace or pass --css.`,
+      );
+    },
+  );
+  let config: { tailwind?: { css?: unknown } } | null;
+  try {
+    config = JSON.parse(source);
+  } catch (error) {
+    throw new Error(`invalid JSON in ${file}: ${(error as Error).message}`);
+  }
+  const css = config?.tailwind?.css;
+  if (typeof css !== "string" || !css.trim()) {
+    throw new Error(
+      `--shadcn requires a non-empty "tailwind.css" path in ${file}. Set it or pass --css.`,
+    );
+  }
+  return resolve(cwd, css);
+}
+
 async function load(options: PandatailOptions) {
   const project = await createPandatailProject(options);
   for (const w of project.warnings) console.warn(`pandatail: warning: ${w}`);
   return project;
 }
 
-function run(project: PandatailProject, opts: Parameters<typeof buildProject>[1]) {
+function run(
+  project: PandatailProject,
+  opts: Parameters<typeof buildProject>[1],
+) {
   return buildProject(project, opts);
 }
 
@@ -143,7 +224,8 @@ function report(project: PandatailProject, r: BuildResult, quiet = false) {
   for (const d of r.diagnostics) console.warn(formatDiagnostic(d));
   const rel = (p: string) => relative(project.cwd, p) || p;
   const parts = [`${r.files.length} source file(s)`];
-  if (r.artifacts) parts.push(`${r.artifacts} generated file(s) → ${rel(project.outdir)}/`);
+  if (r.artifacts)
+    parts.push(`${r.artifacts} generated file(s) → ${rel(project.outdir)}/`);
   if (r.cssPath) parts.push(`css → ${rel(r.cssPath)}`);
   if (!quiet || r.cssPath) console.log(`pandatail: ${parts.join(", ")}`);
 }

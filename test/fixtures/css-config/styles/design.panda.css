@@ -1,0 +1,38 @@
+@panda config "./panda.json";
+
+@panda text-style title {
+    @description "Card title";
+    font-size: title;
+    line-height: var(--text-title--line-height);
+    font-weight: 600;
+}
+
+@panda layer-style surface.raised {
+    @description "Elevated panel";
+    background-color: panel;
+    color: panel-foreground;
+    border: 1px solid;
+    border-color: panel-border;
+    border-radius: panel;
+    box-shadow: raised;
+    &:hover {
+        box-shadow: none;
+    }
+}
+
+@panda recipe card {
+    layer-style: surface.raised;
+    text-style: title;
+    .card-caption {
+        opacity: 0.75;
+    }
+    @option density regular {
+        padding: 1rem;
+    }
+    @option density compact {
+        padding: 0.75rem;
+    }
+    @defaults {
+        density: regular;
+    }
+}

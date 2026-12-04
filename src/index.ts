@@ -9,6 +9,8 @@ export {
   type BuildResult,
 } from "./project";
 
+export { checkProject, checkPandaDocument, type CheckResult } from "./check";
+
 // Preset: keep using panda.config.ts and just pull tokens from Tailwind.
 export {
   tailwindPreset,

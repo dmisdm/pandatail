@@ -1,6 +1,14 @@
-import postcss, { type AtRule, type Root, type Rule } from "postcss";
-import { existsSync, readFileSync } from "node:fs";
+import type { Diagnostic } from "@pandacss/compiler-shared";
+import postcss, {
+  CssSyntaxError,
+  type AtRule,
+  type Root,
+  type Rule,
+} from "postcss";
+import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { cssIssue, PandatailDiagnosticError } from "./diagnostics";
+import { readPandaRule, type PandaCss } from "./pandaCss";
 
 /**
  * What a Tailwind entry stylesheet says about the project, beyond `@theme`:
@@ -14,9 +22,13 @@ export interface CssScan {
   excludes: string[];
   /** `@custom-variant` rules, mapped to Panda condition values. */
   conditions: Record<string, string>;
+  /** Panda-specific definitions and optional JSON config from `@panda`. */
+  panda?: PandaCss;
   /** Things we saw but could not translate. */
   warnings: string[];
-  /** Local files that were read (entry + relative `@import`s), for watching. */
+  /** Structured CSS and Pandatail diagnostics. */
+  diagnostics: Diagnostic[];
+  /** Local stylesheets that were read, for watching. */
   files: string[];
 }
 
@@ -26,12 +38,15 @@ export interface ScanCssOptions {
   base: string;
   /** Path of the entry file, if there is one. */
   file?: string;
+  /** Return diagnostics even if the stylesheet is invalid. */
+  recover?: boolean;
+  /** Set false to validate only the supplied buffer without reading dependencies. */
+  followImports?: boolean;
 }
 
 /**
- * Walk the entry CSS and any *relative* `@import`s (bare specifiers such as
- * `tailwindcss` are skipped: they carry no project-specific `@source`s or
- * variants).
+ * Walk the entry CSS and its relative `@import`s and `@reference`s.
+ * Package imports are only processed by Tailwind's own loader.
  */
 export function scanCss(
   opts: ScanCssOptions,
@@ -42,53 +57,106 @@ export function scanCss(
     excludes: [],
     conditions: {},
     warnings: [],
+    diagnostics: [],
     files: opts.file ? [opts.file] : [],
   };
-  walk(
-    opts.css,
-    opts.base,
-    out,
-    new Set(opts.file ? [opts.file] : []),
-    rootVariables,
-  );
+  walk(opts, out, new Map(opts.file ? [[opts.file, true]] : []), rootVariables);
+  if (
+    !opts.recover &&
+    out.diagnostics.some((issue) => issue.severity === "error")
+  ) {
+    throw new PandatailDiagnosticError(out.diagnostics);
+  }
   return out;
 }
 
 function walk(
-  css: string,
-  base: string,
+  { css, base, file, followImports }: ScanCssOptions,
   out: CssScan,
-  seen: Set<string>,
+  seen: Map<string, boolean>,
   rootVariables?: Map<string, string>,
+  inReference = false,
 ) {
   let root: Root;
   try {
-    root = postcss.parse(css);
-  } catch (e) {
-    out.warnings.push(`could not parse CSS in ${base}: ${(e as Error).message}`);
+    root = postcss.parse(css, { from: file, map: false });
+  } catch (error) {
+    if (!(error instanceof CssSyntaxError)) throw error;
+    out.diagnostics.push(cssIssue(error, "css-syntax", file));
     return;
   }
+  const inPandaFile =
+    /\.panda\.css$/i.test(file ?? "") ||
+    root.nodes.some((node) => node.type === "atrule" && node.name === "panda");
   root.walk((rule) => {
     if (rule.type === "rule" && rootVariables)
       collectRootVariables(rule, rootVariables);
     if (rule.type !== "atrule") return;
     switch (rule.name) {
-      case "import": {
+      case "import":
+      case "reference": {
+        if (followImports === false) return;
         const id = quoted(rule.params) ?? urlTarget(rule.params);
         if (!id || !id.startsWith(".")) return;
         const path = resolve(base, id);
-        if (seen.has(path) || !existsSync(path)) return;
-        seen.add(path);
-        out.files.push(path);
+        const reference = inReference || rule.name === "reference";
+        const visited = seen.get(path);
+        // A reference emits no CSS. Visit again if it's later imported as real CSS.
+        if (visited === true || (reference && visited === false)) return;
+        let content: string;
+        try {
+          content = readFileSync(path, "utf8");
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          // Tailwind may resolve an extensionless path or directory; don't second-guess it.
+          if (code === "ENOENT" || code === "EISDIR") return;
+          const reason = `Cannot read @${rule.name} stylesheet ${id}: ${(error as Error).message}`;
+          out.diagnostics.push(
+            cssIssue(rule.error(reason, { word: id }), "css-import", file),
+          );
+          return;
+        }
+        seen.set(path, !reference);
+        if (visited === undefined) out.files.push(path);
         walk(
-          readFileSync(path, "utf8"),
-          dirname(path),
+          { css: content, base: dirname(path), file: path },
           out,
           seen,
-          rootVariables,
+          reference ? undefined : rootVariables,
+          reference,
         );
         return;
       }
+      case "panda":
+        try {
+          readPandaRule(
+            rule,
+            base,
+            (out.panda ??= { theme: {}, references: [] }),
+            file,
+          );
+        } catch (error) {
+          if (!(error instanceof CssSyntaxError)) throw error;
+          out.diagnostics.push(cssIssue(error, "panda-syntax", file));
+        }
+        return;
+      case "option":
+      case "defaults":
+      case "description":
+        if (inPandaFile && rule.parent?.type === "root") {
+          const parent =
+            rule.name === "description"
+              ? "an @panda style or recipe"
+              : "an @panda recipe";
+          out.diagnostics.push(
+            cssIssue(
+              rule.error(`@${rule.name} must be inside ${parent}`),
+              "panda-syntax",
+              file,
+            ),
+          );
+        }
+        return;
       case "source":
         return handleSource(rule, base, out);
       case "custom-variant":
@@ -112,7 +180,12 @@ function collectRootVariables(rule: Rule, variables: Map<string, string>) {
 function handleSource(rule: AtRule, base: string, out: CssScan) {
   const params = rule.params.trim();
   if (params.startsWith("inline(") || params.startsWith("not inline(")) {
-    out.warnings.push(`@source ${params}: inline sources have no Panda equivalent`);
+    warn(
+      out,
+      rule,
+      "tailwind-source",
+      `@source ${params}: inline sources have no Panda equivalent`,
+    );
     return;
   }
   const isNot = /^not\s/.test(params);
@@ -130,7 +203,13 @@ function handleCustomVariant(rule: AtRule, out: CssScan) {
   if (!rule.nodes) {
     const m = /^[\w-]+\s*\(([\s\S]+)\)$/.exec(params);
     if (m) out.conditions[name] = m[1]!.trim();
-    else out.warnings.push(`@custom-variant ${name}: unrecognised form`);
+    else
+      warn(
+        out,
+        rule,
+        "tailwind-variant",
+        `@custom-variant ${name}: unrecognised form`,
+      );
     return;
   }
 
@@ -146,7 +225,19 @@ function handleCustomVariant(rule: AtRule, out: CssScan) {
     out.conditions[name] = only.selector;
     return;
   }
-  out.warnings.push(`@custom-variant ${name}: block form is too complex to map to a Panda condition`);
+  warn(
+    out,
+    rule,
+    "tailwind-variant",
+    `@custom-variant ${name}: block form is too complex to map to a Panda condition`,
+  );
+}
+
+function warn(out: CssScan, rule: AtRule, code: string, message: string) {
+  out.warnings.push(message);
+  out.diagnostics.push(
+    cssIssue(rule.error(message), code, rule.source?.input.file, "warning"),
+  );
 }
 
 function isSlotOnly(node: { nodes?: postcss.ChildNode[] }): boolean {

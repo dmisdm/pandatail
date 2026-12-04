@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildProject, createPandatailProject } from "../src/project";
@@ -67,10 +67,62 @@ describe("cli", () => {
     expect(readFileSync(join(outdir, "styles.css"), "utf8")).toContain(".bg_brand\\.500");
   });
 
-  test("--css is required", async () => {
-    const proc = Bun.spawn(["bun", join(import.meta.dir, "../src/cli.ts"), "build"], {
-      cwd: FIXTURE, stdout: "pipe", stderr: "pipe",
-    });
+  test("--css takes precedence over --shadcn even without components.json", async () => {
+    const outfile = join(out, "explicit.css");
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "../src/cli.ts"),
+        "cssgen",
+        "--shadcn",
+        "--css",
+        "app.css",
+        "-o",
+        outfile,
+      ],
+      { cwd: FIXTURE, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(await proc.exited).toBe(0);
+    expect(readFileSync(outfile, "utf8")).toContain(".bg_brand\\.500");
+  });
+
+  test.each([
+    ["missing config", undefined, "--shadcn could not find"],
+    ["invalid JSON", "{", "invalid JSON in"],
+    [
+      "missing stylesheet setting",
+      '{"tailwind":{}}',
+      'non-empty "tailwind.css" path',
+    ],
+  ])("--shadcn reports %s", async (_label, config, message) => {
+    const cwd = mkdtempSync(join(out, "shadcn-"));
+    if (config !== undefined)
+      writeFileSync(join(cwd, "components.json"), config);
+    const proc = Bun.spawn(
+      [
+        process.execPath,
+        join(import.meta.dir, "../src/cli.ts"),
+        "--shadcn",
+        "--cwd",
+        cwd,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    expect(await proc.exited).toBe(1);
+    const stderr = await new Response(proc.stderr).text();
+    expect(stderr).toContain(message);
+    expect(stderr).toContain("components.json");
+  });
+
+  test("either --css or --shadcn is required", async () => {
+    const proc = Bun.spawn(
+      ["bun", join(import.meta.dir, "../src/cli.ts"), "build"],
+      {
+        cwd: FIXTURE,
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
     expect(await proc.exited).toBe(1);
   });
 });

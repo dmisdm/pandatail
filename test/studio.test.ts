@@ -41,7 +41,35 @@ test("studio serves live previews and usage from CSS, without a project Panda co
     mkdtempSync(join(tmpdir(), "pandatail-studio-test-")),
   );
   const theme = join(root, "theme.css");
+  const design = join(root, "design.panda.css");
+  const config = join(root, "design.json");
   const file = join(root, "ui", "card.tsx");
+  const writeDesign = (description: string) =>
+    writeFileSync(
+      design,
+      `
+    @panda config "./design.json";
+    @panda text-style title { font-size: 24px; }
+    @panda layer-style surface.raised {
+      @description "${description}";
+      background-color: brand.500;
+    }
+    @panda recipe card {
+      layer-style: surface.raised;
+      @option density compact { padding: 0.75rem; }
+      @defaults { density: compact; }
+    }
+  `,
+    );
+  const writeConfig = (color: string) =>
+    writeFileSync(
+      config,
+      JSON.stringify({
+        theme: {
+          extend: { tokens: { colors: { outline: { value: color } } } },
+        },
+      }),
+    );
   const writeTheme = (color: string) =>
     writeFileSync(
       theme,
@@ -56,13 +84,19 @@ test("studio serves live previews and usage from CSS, without a project Panda co
       file,
       `
     import { css } from "../styled-system/css";
-    export const card = css({ bg: "${color}" });
+    import { card } from "../styled-system/recipes";
+    export const preview = css({ bg: "${color}", layerStyle: "surface.raised", textStyle: "title" });
+    export const compactCard = card({ density: "compact" });
   `,
     );
   mkdirSync(join(root, "ui"));
   writeFileSync(
     join(root, "app.css"),
-    '@import "./theme.css"; @source "./ui"; @source not "./ui/skip.tsx";',
+    '@import "./theme.css"; @reference "./design.panda.css"; @source "./ui"; @source not "./ui/skip.tsx";',
+  );
+  writeFileSync(
+    join(root, "components.json"),
+    JSON.stringify({ tailwind: { css: "app.css" } }),
   );
   writeFileSync(join(root, "ui", "skip.tsx"), "export const skip = 1;");
   writeFileSync(
@@ -70,6 +104,8 @@ test("studio serves live previews and usage from CSS, without a project Panda co
     'export default { theme: { extend: { tokens: { colors: { accent: { value: "blue" } } } } } };',
   );
   writeTheme("red");
+  writeDesign("Raised surface");
+  writeConfig("gray");
   writeSource("brand.500");
 
   const proc = Bun.spawn(
@@ -79,8 +115,7 @@ test("studio serves live previews and usage from CSS, without a project Panda co
       "studio",
       "--cwd",
       root,
-      "--css",
-      "app.css",
+      "--shadcn",
       "--config",
       "overrides.mjs",
       "--port",
@@ -111,6 +146,17 @@ test("studio serves live previews and usage from CSS, without a project Panda co
     expect(system.type).toBe("system");
     expect(tokenValue(system.spec, "colors.brand.500")).toBe("red");
     expect(tokenValue(system.spec, "colors.accent")).toBe("blue");
+    expect(tokenValue(system.spec, "colors.outline")).toBe("gray");
+    expect(JSON.parse(system.spec)).toMatchObject({
+      textStyles: { title: {} },
+      layerStyles: { "surface.raised": { description: "Raised surface" } },
+      recipes: {
+        card: {
+          variants: { density: { values: ["compact"] } },
+          defaultVariants: { density: "compact" },
+        },
+      },
+    });
     const sources = await next();
     expect(sources.type).toBe("sources");
     expect(
@@ -124,6 +170,12 @@ test("studio serves live previews and usage from CSS, without a project Panda co
     expect(usage.report.facts.tokenUsages).toContainEqual(
       expect.objectContaining({ tokenId: token.id }),
     );
+    expect(usage.report.views.compositions.items).toContainEqual(
+      expect.objectContaining({ name: "layerStyles.surface.raised", files: 1 }),
+    );
+    expect(usage.report.views.recipes.recipes).toContainEqual(
+      expect.objectContaining({ name: "card", usedAs: { fn: 1, jsx: 0 } }),
+    );
 
     writeSource("accent");
     const sourceChange = await next();
@@ -132,11 +184,26 @@ test("studio serves live previews and usage from CSS, without a project Panda co
     expect((await next()).type).toBe("report");
 
     writeTheme("green");
-    const themeChange = await next();
-    expect(themeChange.type).toBe("system");
-    expect(tokenValue(themeChange.spec, "colors.brand.500")).toBe("green");
+    async function nextSystem() {
+      for (;;) {
+        const event = await next();
+        if (event.type === "system") return event.spec as string;
+      }
+    }
+    expect(tokenValue(await nextSystem(), "colors.brand.500")).toBe("green");
+
+    writeDesign("Elevated surface");
+    expect(
+      JSON.parse(await nextSystem()).layerStyles["surface.raised"].description,
+    ).toBe("Elevated surface");
+
+    writeConfig("purple");
+    expect(tokenValue(await nextSystem(), "colors.outline")).toBe("purple");
     expect(readdirSync(root).sort()).toEqual([
       "app.css",
+      "components.json",
+      "design.json",
+      "design.panda.css",
       "overrides.mjs",
       "theme.css",
       "ui",

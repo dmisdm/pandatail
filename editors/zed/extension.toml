@@ -1,0 +1,11 @@
+id = "pandatail"
+name = "Pandatail"
+description = "Pandatail language server for CSS."
+version = "0.0.1"
+schema_version = 1
+
+[language_servers.pandatail-language-server]
+name = "Pandatail"
+languages = ["CSS"]
+opt_in_languages = ["CSS"]
+language_ids = { CSS = "css" }

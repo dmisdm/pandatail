@@ -1,0 +1,12 @@
+{
+  "include": ["./card.ts"],
+  "theme": {
+    "extend": {
+      "semanticTokens": {
+        "colors": {
+          "panel-border": { "value": "{colors.panel-foreground}" }
+        }
+      }
+    }
+  }
+}

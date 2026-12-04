@@ -30,7 +30,7 @@ type TokenTree = { [k: string]: TokenTree | { value: string } };
 
 /**
  * Everything pandatail learns from a Tailwind entry stylesheet: the Panda
- * preset (tokens + conditions) and the project info (`@source`s etc.) that
+ * preset (tokens, conditions and `@panda` styles) and the project info that
  * the config-less compiler uses.
  */
 export interface LoadedTailwind {
@@ -61,10 +61,11 @@ export async function loadTailwind(
   } else {
     throw new Error("pandatail: provide either `css` or `cssPath`");
   }
+  const rootVariables = preview ? new Map<string, string>() : undefined;
+  const scan = scanCss({ css, base, file }, rootVariables);
   const theme = await loadThemeEntries({ css, base });
   const tokens = tokensFromTheme(theme);
-  const variables = preview ? new Map(theme) : undefined;
-  const scan = scanCss({ css, base, file }, variables);
+  const variables = rootVariables && new Map([...theme, ...rootVariables]);
   const presetTokens = variables
     ? tokens.map((token) => ({
         ...token,
@@ -77,7 +78,8 @@ export async function loadTailwind(
 /**
  * Build a PandaCSS preset whose token layer references the CSS custom
  * properties that Tailwind v4 emits from the user's `@theme` blocks, and whose
- * conditions mirror the stylesheet's `@custom-variant`s.
+ * conditions mirror the stylesheet's `@custom-variant`s. Includes the theme
+ * entries declared with `@panda` (not its project-level JSON config).
  *
  * Tailwind owns the values; Panda owns the typed API. There is no value
  * duplication: every Panda token resolves to `var(--<tailwind-name>)`.
@@ -131,12 +133,15 @@ function buildPreset(tokens: ExtractedToken[], scan?: CssScan) {
     theme: {
       tokens: theme as Record<string, any>,
       breakpoints,
+      ...(scan?.panda ? { extend: scan.panda.theme } : {}),
     },
   });
   // `extend` so a Tailwind `dark` variant overrides preset-base's `dark`
   // condition rather than replacing the whole conditions map.
   if (scan && Object.keys(scan.conditions).length > 0) {
-    (preset as { conditions?: unknown }).conditions = { extend: scan.conditions };
+    (preset as { conditions?: unknown }).conditions = {
+      extend: scan.conditions,
+    };
   }
   return preset;
 }

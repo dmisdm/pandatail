@@ -1,0 +1,14 @@
+{
+  "version": 1.1,
+  "atDirectives": [
+    { "name": "@panda", "description": "Pandatail configuration. Use @panda <text-style | layer-style | animation-style | recipe> <name> { … }, or @panda config \"./panda.json\";." },
+    { "name": "@option", "description": "Inside a @panda recipe, declare a variant with @option <axis> <value> { … }." },
+    { "name": "@defaults", "description": "Inside a @panda recipe, select defaults with @defaults { axis: value; }." },
+    { "name": "@description", "description": "Annotate a Pandatail style or recipe with @description \"…\";." }
+  ],
+  "properties": [
+    { "name": "text-style", "description": "Apply a named Panda text style within a Pandatail style block." },
+    { "name": "layer-style", "description": "Apply a named Panda layer style within a Pandatail style block." },
+    { "name": "animation-style", "description": "Apply a named Panda animation style within a Pandatail style block." }
+  ]
+}

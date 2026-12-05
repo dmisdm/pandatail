@@ -1,6 +1,6 @@
 {
   "name": "@dmisdm/pandatail",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Run PandaCSS from a Tailwind v4 stylesheet. Your @theme becomes typed Panda style props, with no panda.config.ts required.",
   "license": "MIT",
   "keywords": [

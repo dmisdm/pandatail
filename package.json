@@ -36,12 +36,13 @@
   "files": [
     "dist",
     "editors/pandatail.css-data.json",
+    "docs/panda-css.md",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
     "build": "bun run clean && bun run build:js && bun run build:types",
-    "build:js": "bun build src/index.ts src/cli.ts src/vite.ts src/studio.ts --outdir dist --target node --format esm --external \"@pandacss/*\" --external @tailwindcss/node --external postcss --external vite --external \"vscode-languageserver*\"",
+    "build:js": "bun build src/index.ts src/cli.ts src/vite.ts src/studio.ts --outdir dist --target node --format esm --external \"@pandacss/*\" --external @tailwindcss/node --external enhanced-resolve --external postcss --external tailwindcss --external vite --external vscode-css-languageservice --external \"vscode-languageserver*\"",
     "build:types": "tsc --project tsconfig.build.json",
     "clean": "rm -rf dist",
     "test": "bun test",
@@ -58,7 +59,9 @@
     "vite": ">=5.0.0"
   },
   "dependencies": {
+    "enhanced-resolve": "^5",
     "postcss": "^8.4.0",
+    "vscode-css-languageservice": "^6",
     "vscode-languageserver": "^9.0.1",
     "vscode-languageserver-textdocument": "^1.0.12"
   },

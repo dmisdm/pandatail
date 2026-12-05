@@ -19,7 +19,7 @@ import presetBase from "@pandacss/preset-base";
 import { createRequire } from "node:module";
 import { existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { relative, resolve } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { PandatailDiagnosticError } from "./diagnostics";
 import { loadTailwind } from "./preset";
 import type { CssScan } from "./scanCss";
@@ -110,7 +110,11 @@ export async function resolvePandatailConfig(
   }
 
   const tw = await loadTailwind({ cssPath }, preview);
-  const dependencies = [...tw.scan.files];
+  // The watchers ignore installed dependencies. Workspace links have already
+  // been resolved to their real paths outside node_modules.
+  const dependencies = tw.scan.files.filter(
+    (file) => file === cssPath || !file.split(sep).includes("node_modules"),
+  );
 
   const cssConfigFile = tw.scan.panda?.configFile;
   const cssConfig = cssConfigFile ? await readCssConfig(cssConfigFile) : {};

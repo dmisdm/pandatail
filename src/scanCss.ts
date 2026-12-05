@@ -5,8 +5,9 @@ import postcss, {
   type Root,
   type Rule,
 } from "postcss";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { cssImportTarget, resolveCssImport } from "./cssImports";
 import { cssIssue, PandatailDiagnosticError } from "./diagnostics";
 import { readPandaRule, type PandaCss } from "./pandaCss";
 
@@ -44,13 +45,19 @@ export interface ScanCssOptions {
   followImports?: boolean;
 }
 
-/**
- * Walk the entry CSS and its relative `@import`s and `@reference`s.
- * Package imports are only processed by Tailwind's own loader.
- */
+export interface PandaRuleSite {
+  rule: AtRule;
+  base: string;
+  file?: string;
+}
+
+type RecordPandaRule = (site: PandaRuleSite) => void;
+
+/** Walk the entry CSS and its local and package `@import`s and `@reference`s. */
 export function scanCss(
   opts: ScanCssOptions,
   rootVariables?: Map<string, string>,
+  recordPandaRule?: RecordPandaRule,
 ): CssScan {
   const out: CssScan = {
     sources: [],
@@ -60,7 +67,15 @@ export function scanCss(
     diagnostics: [],
     files: opts.file ? [opts.file] : [],
   };
-  walk(opts, out, new Map(opts.file ? [[opts.file, true]] : []), rootVariables);
+  const seen = new Map(opts.file ? [[opts.file, true]] : []);
+  if (opts.file && opts.followImports !== false) {
+    try {
+      seen.set(realpathSync(opts.file), true);
+    } catch {
+      // The supplied entry buffer doesn't have to exist on disk.
+    }
+  }
+  walk(opts, out, seen, rootVariables, recordPandaRule);
   if (
     !opts.recover &&
     out.diagnostics.some((issue) => issue.severity === "error")
@@ -75,6 +90,7 @@ function walk(
   out: CssScan,
   seen: Map<string, boolean>,
   rootVariables?: Map<string, string>,
+  recordPandaRule?: RecordPandaRule,
   inReference = false,
 ) {
   let root: Root;
@@ -96,9 +112,11 @@ function walk(
       case "import":
       case "reference": {
         if (followImports === false) return;
-        const id = quoted(rule.params) ?? urlTarget(rule.params);
-        if (!id || !id.startsWith(".")) return;
-        const path = resolve(base, id);
+        const target = cssImportTarget(rule.params);
+        if (!target) return;
+        const { id } = target;
+        const path = resolveCssImport(id, base);
+        if (!path) return;
         const reference = inReference || rule.name === "reference";
         const visited = seen.get(path);
         // A reference emits no CSS. Visit again if it's later imported as real CSS.
@@ -108,7 +126,7 @@ function walk(
           content = readFileSync(path, "utf8");
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;
-          // Tailwind may resolve an extensionless path or directory; don't second-guess it.
+          // The file may have changed after resolution.
           if (code === "ENOENT" || code === "EISDIR") return;
           const reason = `Cannot read @${rule.name} stylesheet ${id}: ${(error as Error).message}`;
           out.diagnostics.push(
@@ -123,6 +141,7 @@ function walk(
           out,
           seen,
           reference ? undefined : rootVariables,
+          recordPandaRule,
           reference,
         );
         return;
@@ -135,6 +154,7 @@ function walk(
             (out.panda ??= { theme: {}, references: [] }),
             file,
           );
+          recordPandaRule?.({ rule, base, file });
         } catch (error) {
           if (!(error instanceof CssSyntaxError)) throw error;
           out.diagnostics.push(cssIssue(error, "panda-syntax", file));
@@ -251,8 +271,4 @@ function isSlotOnly(node: { nodes?: postcss.ChildNode[] }): boolean {
 
 function quoted(params: string): string | null {
   return /^\s*["']([^"']+)["']/.exec(params)?.[1] ?? null;
-}
-
-function urlTarget(params: string): string | null {
-  return /^\s*url\(\s*["']?([^"')]+)["']?\s*\)/.exec(params)?.[1] ?? null;
 }

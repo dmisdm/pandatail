@@ -49,30 +49,35 @@ export interface ExtractOptions {
  * Load a Tailwind v4 design system from CSS source and project its resolved
  * theme into a flat list of {@link ExtractedToken}s ready for Panda.
  */
-export async function extractTokens(
-  opts: ExtractOptions,
-): Promise<ExtractedToken[]> {
-  return tokensFromTheme(await loadThemeEntries(opts));
+export async function extractTokens(opts: ExtractOptions): Promise<ExtractedToken[]> {
+  const ds = await loadTailwindDesignSystem(opts);
+  return tokensFromTheme(themeEntries(ds), ds.theme.prefix);
 }
 
-export async function loadThemeEntries(
-  opts: ExtractOptions,
-): Promise<Map<string, string>> {
-  const base = resolve(opts.base ?? process.cwd());
-  const ds = await __unstable__loadDesignSystem(opts.css, { base });
+export type TailwindDesignSystem = Awaited<ReturnType<typeof __unstable__loadDesignSystem>>;
 
-  const themeEntries = new Map<string, string>();
-  for (const [key, entry] of ds.theme.entries())
-    themeEntries.set(key, entry.value);
-  return themeEntries;
+export function loadTailwindDesignSystem({
+  css,
+  base,
+}: ExtractOptions): Promise<TailwindDesignSystem> {
+  return __unstable__loadDesignSystem(css, {
+    base: resolve(base ?? process.cwd()),
+  });
+}
+
+export function themeEntries(ds: TailwindDesignSystem): Map<string, string> {
+  return new Map(Array.from(ds.theme.entries(), ([key, entry]) => [key, entry.value]));
 }
 
 export function tokensFromTheme(
   themeEntries: ReadonlyMap<string, string>,
+  prefix?: string | null,
 ): ExtractedToken[] {
   const out: ExtractedToken[] = [];
+  const marker = prefix ? `--${prefix}-` : "--";
   for (const [key, rawValue] of themeEntries) {
-    const matched = matchNamespace(key);
+    // Keep the emitted variable, but resolve Panda token paths without the Tailwind prefix.
+    const matched = matchNamespace(key.startsWith(marker) ? `--${key.slice(marker.length)}` : key);
     if (!matched) continue;
     if (matched.rest === "DEFAULT") continue;
     out.push({
@@ -80,20 +85,18 @@ export function tokensFromTheme(
       // Breakpoints feed `@media (min-width: …)`, which doesn't accept
       // `var()`. Everything else routes through the CSS variable so user
       // @theme overrides flow through at runtime.
-      value:
-        matched.mapping.category === "breakpoints" ? rawValue : `var(${key})`,
+      value: matched.mapping.category === "breakpoints" ? rawValue : `var(${key})`,
       category: matched.mapping.category,
       path: deriveTokenPath(matched.rest),
     });
   }
-  out.push(...synthesiseDerivedTokens(themeEntries.has("--spacing")));
+  const spacing = `${marker}spacing`;
+  out.push(...synthesiseDerivedTokens(themeEntries.has(spacing) ? spacing : undefined));
   return out;
 }
 
 /** Convenience: load CSS from a file path then extract. */
-export async function extractTokensFromFile(
-  path: string,
-): Promise<ExtractedToken[]> {
+export async function extractTokensFromFile(path: string): Promise<ExtractedToken[]> {
   const css = await readFile(path, "utf8");
   return extractTokens({ css, base: dirname(resolve(path)) });
 }

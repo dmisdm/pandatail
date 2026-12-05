@@ -1,7 +1,17 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkLoadedProject, checkProject } from "../src/check";
 import { buildProject, createPandatailProject } from "../src/project";
 
 const FIXTURE = join(import.meta.dir, "fixtures/project");
@@ -52,6 +62,131 @@ describe("config-less project (no panda.config.ts)", () => {
     );
   });
 });
+
+describe("linked workspace stylesheets", () => {
+  test.each([
+    ["@import", "@gaile-lms/design-system/style.css"],
+    ["@import", "@gaile-lms/design-system"],
+    ["@reference", "@gaile-lms/design-system"],
+  ])("%s %s preserves theme and Panda metadata", async (directive, id) => {
+    const { cwd, entry, style, theme, sources, usage, ignored } =
+      linkedWorkspace();
+    writeFileSync(entry, `${directive} "${id}";`);
+
+    const project = await createPandatailProject({ cwd, css: "app.css" });
+    expect(project.dependencies).toEqual([entry, style, theme]);
+    expect(project.cssScan).toMatchObject({
+      sources: [sources],
+      excludes: [ignored],
+      conditions: { linked: "&:where(.linked, .linked *)" },
+    });
+    expect(project.cssScan?.panda?.references).toEqual([
+      expect.objectContaining({ name: "colors.workspace", file: style }),
+    ]);
+    expect(checkLoadedProject(project)).toEqual({
+      files: [usage],
+      diagnostics: [],
+    });
+
+    const result = buildProject(project);
+    expect(result.artifacts).toBeGreaterThan(0);
+    const css = readFileSync(result.cssPath!, "utf8");
+    expect(css).toContain("--colors-workspace: var(--color-workspace)");
+    expect(css).toContain(".linked\\:bg_workspace:where(.linked, .linked *)");
+    expect(css).toContain(".workspaceCard");
+    expect(css).toContain("border-radius: 7px");
+  });
+
+  test("unexported package styles keep Tailwind's resolution error", async () => {
+    const { cwd, entry } = linkedWorkspace();
+    writeFileSync(entry, '@import "@gaile-lms/design-system/css/theme.css";');
+    expect((await checkProject({ cwd, css: "app.css" })).diagnostics).toEqual([
+      expect.objectContaining({
+        code: "project-load",
+        file: entry,
+        message: expect.stringContaining("is not exported"),
+      }),
+    ]);
+  });
+
+  test("build and check report invalid CSS at the workspace file", async () => {
+    const { cwd, entry, style } = linkedWorkspace();
+    writeFileSync(entry, '@reference "@gaile-lms/design-system";');
+    writeFileSync(style, "\n@panda recipe workspaceCard {\n");
+    const options = { cwd, css: "app.css" };
+    await expect(createPandatailProject(options)).rejects.toThrow(
+      `${style}:2:1: error [css-syntax] Unclosed block`,
+    );
+    expect((await checkProject(options)).diagnostics).toEqual([
+      expect.objectContaining({
+        code: "css-syntax",
+        file: style,
+        message: "Unclosed block",
+        location: expect.objectContaining({ start: { line: 2, column: 1 } }),
+      }),
+    ]);
+  });
+});
+
+function linkedWorkspace() {
+  const root = realpathSync(mkdtempSync(join(out, "linked-")));
+  const cwd = join(root, "app");
+  const pkg = join(root, "design-system");
+  const scope = join(cwd, "node_modules/@gaile-lms");
+  const sources = join(pkg, "components");
+  mkdirSync(scope, { recursive: true });
+  mkdirSync(join(pkg, "css"), { recursive: true });
+  mkdirSync(sources);
+  symlinkSync(pkg, join(scope, "design-system"), "junction");
+  writeFileSync(
+    join(pkg, "package.json"),
+    JSON.stringify({
+      name: "@gaile-lms/design-system",
+      exports: {
+        ".": {
+          import: "./index.js",
+          style: "./css/index.css",
+          default: "./index.js",
+        },
+        "./style.css": "./css/index.css",
+      },
+    }),
+  );
+  writeFileSync(join(pkg, "index.js"), 'throw new Error("Not a stylesheet");');
+  const entry = join(cwd, "app.css");
+  const style = join(pkg, "css/index.css");
+  const theme = join(pkg, "css/theme.css");
+  const usage = join(sources, "card.ts");
+  const ignored = join(sources, "ignored.ts");
+  writeFileSync(
+    style,
+    `
+    @import "./theme";
+    @source "../components";
+    @source not "../components/ignored.ts";
+    @custom-variant linked (&:where(.linked, .linked *));
+    @panda recipe workspaceCard {
+      background-color: token(colors.workspace);
+      border-radius: 7px;
+    }
+  `,
+  );
+  writeFileSync(theme, "@theme { --color-workspace: #123456; }");
+  writeFileSync(
+    usage,
+    `
+    import { css } from "../../app/styled-system/css";
+    import { workspaceCard } from "../../app/styled-system/recipes";
+    export const style = css({ _linked: { bg: "workspace" } });
+    export const card = workspaceCard();
+  `,
+  );
+  writeFileSync(
+    ignored,
+    'import { css } from "../../app/styled-system/css"; css({ color: "red" });',
+  );
+  return { cwd, entry, style, theme, sources, usage, ignored };
+}
 
 describe("cli", () => {
   test("pandatail build writes styled-system and a stylesheet", async () => {

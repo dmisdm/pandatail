@@ -6,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -73,8 +74,16 @@ describe("vite plugin", () => {
     ).toHaveLength(1);
   });
 
-  test("vite dev reports startup and edit errors, then rebuilds after a fix", async () => {
-    const { cwd, design, stylesheet } = createFixture();
+  test("vite dev reports linked stylesheet errors and rebuilds after a fix", async () => {
+    const { cwd, stylesheet } = createFixture("design");
+    const pkg = realpathSync(mkdtempSync(join(out, "linked-design-")));
+    const design = join(pkg, "design.panda.css");
+    mkdirSync(join(cwd, "node_modules"));
+    symlinkSync(pkg, join(cwd, "node_modules/design"), "junction");
+    writeFileSync(
+      join(pkg, "package.json"),
+      '{"exports":{".":{"style":"./design.panda.css"}}}',
+    );
     const messages: HMRPayload[] = [];
     writeFileSync(design, "@panda layer-style surface.raised {\n");
     const server = await createServer({
@@ -138,7 +147,7 @@ describe("vite plugin", () => {
   }, 10_000);
 });
 
-function createFixture() {
+function createFixture(designImport = "./design.panda.css") {
   const cwd = realpathSync(mkdtempSync(join(out, "check-")));
   mkdirSync(join(cwd, "src"));
   writeFileSync(
@@ -147,7 +156,7 @@ function createFixture() {
   );
   writeFileSync(
     join(cwd, "app.css"),
-    '@reference "./design.panda.css"; @source inline("underline");',
+    `@reference "${designImport}"; @source inline("underline");`,
   );
   writeFileSync(
     join(cwd, "src/app.ts"),

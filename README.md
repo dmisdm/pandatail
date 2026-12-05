@@ -94,79 +94,45 @@ Studio previews resolve simple aliases from `@theme` and unconditional `:root` d
 stylesheets. They don't run your app's CSS cascade, so conditional overrides and unresolved CSS
 variables may not render. Normal builds still reference Tailwind's variables.
 
+## Workspace design systems
+
+Add the design-system package as a workspace dependency and export its source stylesheet from
+`package.json`, alongside your normal JS or TS entry:
+
+```json
+{
+  "exports": {
+    ".": "./src/index.ts",
+    "./style.css": "./src/style.css"
+  }
+}
+```
+
+In the consumer's Tailwind entry stylesheet:
+
+```css
+@import "@acme/design-system/style.css";
+@source ".";
+```
+
+Tailwind reads the shared `@theme`. Pandatail follows the same import for `@source`,
+`@custom-variant`, and `@panda` definitions (including any nested `@reference`s). Relative paths
+inside that stylesheet still resolve from its own directory. Add `@import "tailwindcss"` in the
+consumer if the shared stylesheet doesn't already import it. Use `@theme static` for variables
+used only by Panda, and keep loading the consumer's generated Panda CSS after Tailwind.
+
+You can also use `@import "@acme/design-system";` if the package root export has a CSS `style`
+condition **before** its JS fallback, e.g. `".": { "style": "./src/style.css", "default": "./src/index.ts" }`.
+The explicit `./style.css` export is clearer and doesn't expose the internal `src` path.
+The companion language server can jump from either import to the actual workspace file.
+
 ## Experimental `@panda` CSS config
 
-Keep colors, shadows, and other individual tokens in Tailwind's `@theme`. Use `@panda` for named
-compositions and component recipes. For example, a surface that combines color, border, radius,
-and elevation is a Panda **layer style**, not a new token type.
-
-```css
-/* app.css */
-@import "tailwindcss";
-@reference "./design.panda.css";
-
-@theme static {
-  --color-panel: #f4f4f5;
-  --color-panel-foreground: #18181b;
-  --radius-panel: 0.75rem;
-  --shadow-raised: 0 2px 6px #0002;
-  --text-title: 1.5rem;
-  --text-title--line-height: 1.25;
-}
-```
-
-```css
-/* design.panda.css */
-@panda text-style title {
-  font-size: title;
-  line-height: var(--text-title--line-height);
-  font-weight: 600;
-}
-
-@panda layer-style surface.raised {
-  @description "Elevated panel";
-  background-color: panel;
-  color: panel-foreground;
-  border: 1px solid;
-  border-radius: panel;
-  box-shadow: raised;
-  &:hover {
-    box-shadow: none;
-  }
-}
-
-@panda recipe card {
-  layer-style: surface.raised;
-  text-style: title;
-  @option density regular {
-    padding: 1rem;
-  }
-  @option density compact {
-    padding: 0.75rem;
-  }
-  @defaults {
-    density: regular;
-  }
-}
-```
-
-`css({ textStyle: "title", layerStyle: "surface.raised" })` and `card({ density: "compact" })`
-use the generated, typed Panda APIs. Style blocks accept CSS declarations, nested selectors and
-CSS queries such as `@media`. Values can be Panda token names (like `panel`) or CSS values.
-The other composition directive is `@panda animation-style`; use dotted names to group styles
-and `.DEFAULT` for a group's base style.
-
-Prefer a relative `@reference` for these definitions: Pandatail reads it, but Tailwind doesn't
-emit its rules. Inline `@panda` blocks also work in Pandatail, but Tailwind's optimizer can warn
-about and retain unknown block at-rules. `@theme static` ensures Tailwind outputs variables used
-only by Panda. Tailwind's `@apply` and `@variant` inside Panda style blocks aren't supported.
-
-For options without CSS shorthand, add `@panda config "./panda.json";` in either stylesheet.
-This accepts plain Panda config data, such as semantic tokens, slot recipes, compound variants,
-`staticCss`, and `strictTokens`. Pandatail locates the JSON relative to the declaring stylesheet;
-settings such as `include` and `outdir` are still relative to the project root. Precedence is:
-Panda presets → Tailwind and `@panda` styles → JSON → explicit `--config` → explicit options.
-Use a JS/TS config for JavaScript-backed transforms.
+Use Tailwind's `@theme` for individual design tokens and `@panda` to compose them into named
+text, layer, and animation styles or component recipes. Use native Tailwind `@apply` to reuse a
+utility's full style (for example, `@apply text-title font-semibold;`). The [complete `@panda` reference](docs/panda-css.md)
+covers each form, nesting, recipe defaults, JSON config, and examples. The companion uses the same
+reference for editor hover help.
 
 Studio receives these entries through Panda's live design-system spec. Surface names and descriptions
 are reported as layer styles; the hosted Studio controls their presentation. This doesn't add a custom
@@ -187,20 +153,30 @@ pandatail check --shadcn --cwd packages/ui --warnings-as-errors
 pandatail check --css src/app.css --json
 ```
 
-It reports malformed blocks, unsupported nesting, invalid recipe defaults, and duplicate options
-with file and line/column ranges. It then checks named composition references (`layer-style`,
-`text-style`, `animation-style`), explicit `token(path)` references against the merged theme, and
-Panda's diagnostics for the scanned source files. It doesn't guess whether arbitrary CSS values,
-`var()` calls or `token(path, fallback)` are mistakes. Use the CSS language server for ordinary CSS linting.
+It reports malformed blocks, unsupported nesting, invalid recipe defaults, duplicate options, and
+unknown `@apply` utilities with file and line/column ranges. It checks named composition references
+(`layer-style`, `text-style`, `animation-style`), explicit `token(path)` references against the merged
+Panda theme, and Panda's diagnostics for the scanned source files. It warns on unknown property names inside `@panda`
+styles, recognizing CSS, CSS custom properties, and the project's Panda utilities and shorthands.
+It doesn't guess whether arbitrary CSS values, `var()` calls, or `token(path, fallback)` are mistakes.
+Use the CSS language server for linting outside Panda blocks.
 It writes no Panda artifacts, exits nonzero on errors (and on warnings with `--warnings-as-errors`),
 and `--json` returns `{ files, diagnostics }` for CI or other tools. The full check loads the project's
-Tailwind/Panda config and plugins just like build, so run it in trusted projects.
+Tailwind/Panda config and plugins just like build, so run it in trusted projects. CLI build commands
+and the Vite plugin run the same checks before writing artifacts.
 
 ### Zed + Tailwind IntelliSense
 
-The **Pandatail companion** provides top-level `@panda` and kind completions, hover docs, and live
-syntax diagnostics on unsaved buffers. It doesn't replace CSS or Tailwind IntelliSense and it doesn't
-load imports, plugins, or project config. Use `check` for cross-file/theme-aware validation.
+The **Pandatail companion** completes `@panda` syntax, CSS properties, Tailwind utilities after
+`@apply`, and CSS-authored values in `token()`, `var()`, and supported style properties. It follows
+CSS imports and references (including workspace packages) and uses unsaved buffers. For a separate
+`.panda.css` that relies on an importing entry for context, keep that entry open too. Hover for
+examples from the [reference](docs/panda-css.md) or use Go to Definition to jump to a source declaration.
+
+The companion reports unknown `@apply` utilities and unresolved explicit Panda references when it
+has the CSS theme. It doesn't execute project code or load Panda config, and avoids guessing when
+imports or Tailwind configuration are missing. Use `check` for the full, authoritative project
+validation. Keep Tailwind IntelliSense for utility classes outside `@panda`.
 
 From a checkout, run `bun run build`, then use `zed: install dev extension` and select `editors/zed/`.
 Building the dev extension requires Zed's Rust Wasm target (`wasm32-wasip2`). Add the companion to your
@@ -313,7 +289,7 @@ Pandatail's project loader uses the project-level `@panda config` JSON.
 ## Limitations
 
 - No PostCSS plugin yet; use the Vite plugin or the CLI (`watch` for dev).
-- `@theme` changes need a rebuild; `watch` reloads the whole project when the CSS or config changes.
+- `@theme` changes need a rebuild. CLI `watch` monitors the project directory; use the Vite plugin to rebuild on edits to linked package stylesheets outside it.
 - Panda's cascade layers (`reset, base, tokens, recipes, utilities`) are separate from Tailwind's; check ordering if both emit a `utilities` layer.
 
 ## Changes in 0.6.0

@@ -1,6 +1,8 @@
 import { dedupeDiagnostics, type Diagnostic } from "@pandacss/compiler-shared";
 import { dirname, resolve } from "node:path";
+import { checkPandaProperties } from "./cssProperties";
 import { PandatailDiagnosticError } from "./diagnostics";
+import type { PandaCss } from "./pandaCss";
 import {
   createPandatailProject,
   scanProject,
@@ -17,13 +19,28 @@ export interface CheckResult {
 
 /** Check an unsaved stylesheet without reading any project dependencies. */
 export function checkPandaDocument(css: string, file: string): Diagnostic[] {
-  return scanCss({
+  return analyzePandaDocument(css, file).diagnostics;
+}
+
+/** Read authored Panda metadata and local diagnostics from one CSS buffer. */
+export function analyzePandaDocument(
+  css: string,
+  file: string,
+): { diagnostics: Diagnostic[]; panda?: PandaCss } {
+  const { diagnostics, panda } = scanCss({
     css,
     base: dirname(file),
     file,
     recover: true,
     followImports: false,
-  }).diagnostics.filter((issue) => issue.severity === "error");
+  });
+  return {
+    diagnostics: [
+      ...diagnostics.filter((issue) => issue.severity === "error"),
+      ...checkPandaProperties(panda),
+    ],
+    panda,
+  };
 }
 
 /** Validate the resolved stylesheet and scan usages without generating artifacts. */
@@ -50,6 +67,7 @@ export function checkLoadedProject(project: PandatailProject): CheckResult {
     files,
     diagnostics: dedupeDiagnostics([
       ...(project.cssScan?.diagnostics ?? []),
+      ...checkPandaProperties(project.cssScan?.panda, project.config.utilities),
       ...checkReferences(project),
       ...diagnostics,
       ...project.compiler.diagnostics(),

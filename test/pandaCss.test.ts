@@ -1,8 +1,17 @@
 import { expect, test } from "bun:test";
 import { compile, optimize } from "@tailwindcss/node";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { checkPandaDocument, checkProject } from "../src/check";
 import { buildProject, createPandatailProject } from "../src/project";
 import { tailwindPreset } from "../src/preset";
 import { scanCss } from "../src/scanCss";
@@ -73,6 +82,245 @@ test("inline @panda styles also work in the preset API", async () => {
   });
 });
 
+test("native @apply emits compositions, recipe styles and helpers from @reference", () =>
+  withTemp(async (dir) => {
+    const entry = `
+      @reference "./styles.panda.css";
+      @theme static {
+        --text-title: 2rem;
+        --text-title--line-height: 1.25;
+        --font-weight-semibold: 600;
+        --color-panel: #ddeeff;
+        --radius-panel: 9px;
+        --shadow-panel: 0 1px 6px #0002;
+        --animate-quiet: quiet 2s ease;
+        @keyframes quiet { to { opacity: .5; } }
+      }
+    `;
+    writeFileSync(join(dir, css), entry);
+    writeFileSync(
+      join(dir, "styles.panda.css"),
+      `
+      @panda text-style title { @apply text-title font-semibold; }
+      @panda layer-style surface {
+        @apply bg-panel rounded-panel;
+        &:hover { @apply bg-panel/50; }
+      }
+      @panda animation-style quiet { @apply animate-quiet; }
+      @panda recipe card {
+        @apply bg-panel shadow-panel;
+        outline-color: var(--custom-outline);
+        @option density compact { @apply p-[10px] hover:bg-panel/50; }
+        @defaults { density: compact; }
+      }
+    `,
+    );
+    writeFileSync(
+      join(dir, "card.ts"),
+      `
+      import { css } from "styled-system/css";
+      import { card } from "styled-system/recipes";
+      css({ textStyle: "title", layerStyle: "surface", animationStyle: "quiet" });
+      card({ density: "compact" });
+    `,
+    );
+    const project = await createPandatailProject({
+      cwd: dir,
+      css,
+      include: ["./card.ts"],
+      config: { globalVars: { "--custom-outline": "black" } },
+    });
+    const result = buildProject(project, { codegen: false });
+    expect(result.diagnostics).toEqual([]);
+    const output = readFileSync(result.cssPath!, "utf8");
+    expect(output).toMatch(
+      /\.textStyle_title\s*\{[^}]*font-size: var\(--text-title\);[^}]*line-height: var\(--tw-leading, var\(--text-title--line-height\)\);[^}]*font-weight: var\(--font-weight-semibold\);/,
+    );
+    expect(output).toMatch(
+      /\.layerStyle_surface\s*\{[^}]*background-color: var\(--color-panel\);[^}]*border-radius: var\(--radius-panel\);|\.layerStyle_surface\s*\{[^}]*border-radius: var\(--radius-panel\);[^}]*background-color: var\(--color-panel\);/,
+    );
+    expect(output).toMatch(
+      /\.layerStyle_surface:hover\s*\{[^}]*background-color: color-mix\(in oklab, var\(--color-panel\) 50%, transparent\);/,
+    );
+    expect(output).toMatch(
+      /\.animationStyle_quiet\s*\{[^}]*animation: var\(--animate-quiet\);/,
+    );
+    expect(output).toMatch(
+      /\.card\s*\{[^}]*box-shadow: var\(--tw-inset-shadow\),[^}]*var\(--tw-shadow\);/,
+    );
+    expect(output).toMatch(/\.card--density_compact\s*\{[^}]*padding: 10px;/);
+    expect(output).toMatch(
+      /@media \(hover: hover\)\s*\{\s*\.card--density_compact:hover\s*\{[^}]*background-color: color-mix\(/,
+    );
+    expect(output).toMatch(
+      /@property --tw-font-weight\s*\{\s*syntax: ['"]\*['"];\s*inherits: false;\s*\}/,
+    );
+    for (const name of [
+      "--tw-shadow",
+      "--tw-inset-shadow",
+      "--tw-ring-shadow",
+      "--tw-inset-ring-shadow",
+      "--tw-ring-offset-shadow",
+    ]) {
+      expect(output).toMatch(
+        new RegExp(`@property ${name}\\s*\\{[^}]*initial-value: 0 0 #0000;`),
+      );
+    }
+    expect(output).toContain("--custom-outline: black");
+    expect(output).not.toContain("@apply");
+    const tw = await compile(entry, { base: dir, onDependency() {} });
+    const tailwind = tw.build([]);
+    expect(tailwind).toContain("--font-weight-semibold: 600;");
+    expect(tailwind).toContain("@keyframes quiet");
+    expect(tailwind).not.toContain("@panda");
+    expect(tailwind).not.toContain("@property --tw-");
+  }));
+
+test("the preset resolves prefixed utilities without reading Panda config", async () => {
+  const preset = await tailwindPreset({
+    css: `
+    @theme prefix(tw) { --color-panel: #abc; }
+    @panda layer-style surface { @apply tw:bg-panel }
+    @panda config "./missing.json"
+  `,
+  });
+  expect(preset.theme?.extend?.layerStyles?.surface).toMatchObject({
+    value: { backgroundColor: "var(--tw-color-panel)" },
+  });
+});
+
+test("@apply uses Tailwind's order within each list and authored order between statements", () =>
+  withTemp(async (dir) => {
+    writeFileSync(
+      join(dir, css),
+      `
+      @panda layer-style precedence {
+        display: grid;
+        @apply flex block;
+        @apply p-[10px];
+        padding: 12px;
+        @apply [color:purple]!;
+        color: teal;
+        @apply [color:orange];
+      }
+    `,
+    );
+    writeFileSync(
+      join(dir, "usage.ts"),
+      `
+      import { css } from "styled-system/css";
+      css({ layerStyle: "precedence" });
+    `,
+    );
+    const project = await createPandatailProject({
+      cwd: dir,
+      css,
+      include: ["./usage.ts"],
+    });
+    const result = buildProject(project, { codegen: false });
+    const output = readFileSync(result.cssPath!, "utf8");
+    expect(output).toContain(".layerStyle_precedence");
+    expect(output).toContain("display: flex;");
+    expect(output).toContain("padding: 12px;");
+    expect(output).toContain("color: purple !important;");
+    expect(output).not.toMatch(
+      /display: (block|grid);|padding: 10px;|color: (teal|orange);/,
+    );
+  }));
+
+test("unrepresentable Tailwind utility expansions report the authored @apply", async () => {
+  const input = `
+    @utility layered { @layer extra { color: red; } }
+    @panda layer-style panel { @apply layered; }
+  `;
+  await expect(tailwindPreset({ css: input })).rejects.toThrow(
+    "Cannot represent Tailwind @apply layered in @panda: generated @layer is not supported",
+  );
+});
+
+test("syntax-only checks accept utility lists without loading the project", () => {
+  const input = `
+    @reference "./missing.css";
+    @plugin "./missing.js";
+    @panda config "./missing.json";
+    @panda text-style title { @apply utility-that-needs-a-project; }
+  `;
+  expect(checkPandaDocument(input, join(cwd, "buffer.panda.css"))).toEqual([]);
+});
+
+test.each(["import", "reference"])(
+  "@%s resolves @apply in a linked workspace stylesheet",
+  (directive) =>
+    withTemp(async (temp) => {
+      const root = realpathSync(temp);
+      const dir = join(root, "app");
+      const workspace = join(root, "workspace");
+      mkdirSync(join(dir, "node_modules"), { recursive: true });
+      mkdirSync(workspace);
+      symlinkSync(workspace, join(dir, "node_modules/design"), "junction");
+      writeFileSync(
+        join(workspace, "package.json"),
+        JSON.stringify({ exports: { ".": { style: "./style.css" } } }),
+      );
+      const sheet = join(workspace, "style.css");
+      const theme = join(workspace, "theme.css");
+      writeFileSync(theme, "@theme static { --radius-workspace: 12px; }");
+      writeFileSync(
+        sheet,
+        `
+      @import "./theme.css";
+      @utility workspace-polish { @apply rounded-workspace; }
+      @panda layer-style workspace { @apply workspace-polish; }
+    `,
+      );
+      const entry = join(dir, css);
+      writeFileSync(entry, `@${directive} "design";`);
+      writeFileSync(
+        join(dir, "usage.ts"),
+        `
+      import { css } from "styled-system/css";
+      css({ layerStyle: "workspace" });
+    `,
+      );
+      const options = { cwd: dir, css, include: ["./usage.ts"] };
+      const project = await createPandatailProject(options);
+      expect(project.dependencies).toEqual([entry, sheet, theme]);
+      const result = buildProject(project, { codegen: false });
+      const output = readFileSync(result.cssPath!, "utf8");
+      const value =
+        directive === "reference"
+          ? "var(--radius-workspace, 12px)"
+          : "var(--radius-workspace)";
+      expect(output).toContain(".layerStyle_workspace");
+      expect(output).toContain(`border-radius: ${value};`);
+
+      writeFileSync(
+        sheet,
+        `@panda layer-style workspace {
+  @apply flex /* workspace-unknown */
+    workspace-unknown;
+}`,
+      );
+      const checked = await checkProject(options);
+      expect(checked.diagnostics).toEqual([
+        expect.objectContaining({
+          code: "panda-apply",
+          file: sheet,
+          message: expect.stringContaining(
+            "Cannot apply unknown utility class `workspace-unknown`",
+          ),
+          location: {
+            start: { line: 3, column: 5 },
+            end: { line: 3, column: 22 },
+          },
+        }),
+      ]);
+      await expect(createPandatailProject(options)).rejects.toThrow(
+        `${sheet}:3:5:`,
+      );
+    }),
+);
+
 test("JSON can override @panda styles, but explicit config and options still win", () =>
   withTemp(async (dir) => {
     writeFileSync(
@@ -130,8 +378,20 @@ test.each([
     "Recipe card has no option density missing",
   ],
   [
-    "@panda text-style title { @apply font-bold; }",
-    "Unsupported in @panda styles: @apply",
+    "@panda text-style title { @apply; }",
+    "Expected @apply <utilities>; with no block",
+  ],
+  [
+    "@panda layer-style surface { @apply flex { color: red; } }",
+    "Expected @apply <utilities>; with no block",
+  ],
+  [
+    "@panda recipe card { @defaults { @apply flex; } }",
+    "Expected a recipe axis and value in @defaults",
+  ],
+  [
+    "@panda layer-style surface { @apply --mixin; }",
+    "@apply in @panda accepts Tailwind utilities, not mixins",
   ],
   [
     "@panda layer-style surface { color: red; } @panda layer-style surface.raised { color: blue; }",

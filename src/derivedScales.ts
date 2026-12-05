@@ -37,22 +37,20 @@ const NAMED_RADII: Record<string, string> = {
   full: "9999px",
 };
 
-export function synthesiseDerivedTokens(
-  hasSpacingBase: boolean,
-): ExtractedToken[] {
+export function synthesiseDerivedTokens(spacing?: string): ExtractedToken[] {
   const out: ExtractedToken[] = [];
 
-  if (hasSpacingBase) {
-    pushNumericScale(out);
+  if (spacing) {
+    pushNumericScale(out, spacing);
   }
   pushNamed(out);
   return out;
 }
 
-function pushNumericScale(out: ExtractedToken[]) {
+function pushNumericScale(out: ExtractedToken[], spacing: string) {
   for (const step of TAILWIND_NUMERIC_STEPS) {
     const name = String(step);
-    const value = `calc(var(--spacing) * ${name})`;
+    const value = `calc(var(${spacing}) * ${name})`;
     // Use a synthetic cssVar so Panda emits a stable wrapper; the value is
     // the calc() expression, not a `var()` reference, so the result tracks
     // any --spacing override the user makes.

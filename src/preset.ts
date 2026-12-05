@@ -2,12 +2,14 @@ import { definePreset } from "@pandacss/dev";
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import {
-  loadThemeEntries,
+  loadTailwindDesignSystem,
+  themeEntries,
   tokensFromTheme,
   type ExtractedToken,
 } from "./extract";
 import type { PandaTokenCategory } from "./namespaces";
-import { scanCss, type CssScan } from "./scanCss";
+import { scanCss, type CssScan, type PandaRuleSite } from "./scanCss";
+import { pandaApplyProbes, type TailwindGlobalVars } from "./tailwindApply";
 
 export interface TailwindPresetOptions {
   /**
@@ -62,9 +64,21 @@ export async function loadTailwind(
     throw new Error("pandatail: provide either `css` or `cssPath`");
   }
   const rootVariables = preview ? new Map<string, string>() : undefined;
-  const scan = scanCss({ css, base, file }, rootVariables);
-  const theme = await loadThemeEntries({ css, base });
-  const tokens = tokensFromTheme(theme);
+  const pandaRules: PandaRuleSite[] = [];
+  const scan = scanCss({ css, base, file }, rootVariables, (site) =>
+    pandaRules.push(site),
+  );
+  const probes = pandaApplyProbes(pandaRules);
+  const ds = await loadTailwindDesignSystem({
+    css: css + (probes?.css ?? ""),
+    base,
+  }).catch((error) => {
+    throw probes ? probes.loadError(error) : error;
+  });
+  const expanded = probes?.expand(ds);
+  if (scan.panda && expanded) scan.panda.theme = expanded.theme;
+  const theme = themeEntries(ds);
+  const tokens = tokensFromTheme(theme, ds.theme.prefix);
   const variables = rootVariables && new Map([...theme, ...rootVariables]);
   const presetTokens = variables
     ? tokens.map((token) => ({
@@ -72,7 +86,11 @@ export async function loadTailwind(
         value: resolvePreviewValue(token.value, variables),
       }))
     : tokens;
-  return { preset: buildPreset(presetTokens, scan), scan, tokens };
+  return {
+    preset: buildPreset(presetTokens, scan, expanded?.globalVars),
+    scan,
+    tokens,
+  };
 }
 
 /**
@@ -108,7 +126,11 @@ function resolvePreviewValue(
   );
 }
 
-function buildPreset(tokens: ExtractedToken[], scan?: CssScan) {
+function buildPreset(
+  tokens: ExtractedToken[],
+  scan: CssScan,
+  globalVars?: TailwindGlobalVars,
+) {
   // Breakpoints feed `theme.breakpoints` (Panda's media-query generator),
   // not `theme.tokens.breakpoints` (typed token references for style props).
   // The two layers don't overlap — split them here.
@@ -133,12 +155,13 @@ function buildPreset(tokens: ExtractedToken[], scan?: CssScan) {
     theme: {
       tokens: theme as Record<string, any>,
       breakpoints,
-      ...(scan?.panda ? { extend: scan.panda.theme } : {}),
+      ...(scan.panda ? { extend: scan.panda.theme } : {}),
     },
+    ...(globalVars && Object.keys(globalVars).length ? { globalVars } : {}),
   });
   // `extend` so a Tailwind `dark` variant overrides preset-base's `dark`
   // condition rather than replacing the whole conditions map.
-  if (scan && Object.keys(scan.conditions).length > 0) {
+  if (Object.keys(scan.conditions).length > 0) {
     (preset as { conditions?: unknown }).conditions = {
       extend: scan.conditions,
     };

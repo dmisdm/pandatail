@@ -1,13 +1,9 @@
-import type {
-  LayerStyles,
-  RecipeConfig,
-  SystemStyleObject,
-} from "@pandacss/dev";
+import type { LayerStyles, RecipeConfig, SystemStyleObject } from "@pandacss/dev";
 import type { AtRule, ChildNode, Declaration } from "postcss";
 import type { Diagnostic } from "@pandacss/compiler-shared";
 import { resolve } from "node:path";
 
-const compositions = {
+export const compositions = {
   "text-style": "textStyles",
   "layer-style": "layerStyles",
   "animation-style": "animationStyles",
@@ -16,14 +12,17 @@ const compositions = {
 export type PandaKind = keyof typeof compositions | "recipe" | "config";
 type CompositionKind = (typeof compositions)[keyof typeof compositions];
 
-const compositionProps = {
+export const compositionProps = {
   textStyle: "textStyles",
   layerStyle: "layerStyles",
   animationStyle: "animationStyles",
 } as const satisfies Record<string, CompositionKind>;
+export const styleAtRules = ["media", "supports", "container", "starting-style"];
+
 type Composition = { value: SystemStyleObject; description?: string };
 type CompositionTree = LayerStyles;
 type StyleObject = { [key: string]: string | StyleObject };
+type ExpandApply = (rule: AtRule) => readonly ChildNode[];
 
 export interface PandaCss {
   theme: Partial<Record<CompositionKind, CompositionTree>> & {
@@ -31,11 +30,16 @@ export interface PandaCss {
   };
   configFile?: string;
   references: PandaCssReference[];
+  declarations?: PandaCssDeclaration[];
+  applies?: PandaCssDeclaration[];
 }
 
-type PandaCssReference = Pick<Diagnostic, "file" | "location"> & {
-  category: CompositionKind | "tokens";
+type PandaCssDeclaration = Pick<Diagnostic, "file" | "location"> & {
   name: string;
+};
+
+type PandaCssReference = PandaCssDeclaration & {
+  category: CompositionKind | "tokens";
 };
 
 export function readPandaRule(
@@ -43,9 +47,9 @@ export function readPandaRule(
   base: string,
   out: PandaCss,
   file?: string,
+  expandApply?: ExpandApply,
 ) {
-  if (rule.parent?.type !== "root")
-    throw rule.error("@panda must be at the top level");
+  if (rule.parent?.type !== "root") throw rule.error("@panda must be at the top level");
   const params = rule.params.trim();
   const [kind, ...args] = params.split(/\s+/);
   if (kind === "config") {
@@ -69,10 +73,9 @@ export function readPandaRule(
   }
   const { description, body } = readBody(rule.nodes);
   if (kind === "recipe") {
-    if (!isName(name) || !/^[a-z_]/i.test(name))
-      throw rule.error(`Invalid recipe name: ${name}`);
-    (out.theme.recipes ??= {})[name] = readRecipe(name, body, description);
-    collectReferences(rule, out.references, file);
+    if (!isName(name) || !/^[a-z_]/i.test(name)) throw rule.error(`Invalid recipe name: ${name}`);
+    (out.theme.recipes ??= {})[name] = readRecipe(name, body, description, expandApply);
+    if (!expandApply) collectStyleSites(rule, out, file);
     return;
   }
   if (!kind || !Object.hasOwn(compositions, kind)) {
@@ -86,18 +89,13 @@ export function readPandaRule(
   setComposition(
     (out.theme[category] ??= {}),
     path,
-    { value: readStyles(body), description },
+    { value: readStyles(body, expandApply), description },
     rule,
   );
-  collectReferences(rule, out.references, file);
+  if (!expandApply) collectStyleSites(rule, out, file);
 }
 
-function setComposition(
-  tree: CompositionTree,
-  path: string[],
-  style: Composition,
-  rule: AtRule,
-) {
+function setComposition(tree: CompositionTree, path: string[], style: Composition, rule: AtRule) {
   let group = tree;
   for (const key of path.slice(0, -1)) {
     const entry = own(group, key);
@@ -123,8 +121,7 @@ function readBody(nodes: ChildNode[]) {
     if (description !== undefined)
       throw node.error("Only one @description is allowed per @panda block");
     description = quoted(node.params);
-    if (node.nodes || description === undefined)
-      throw node.error('Expected @description "…";');
+    if (node.nodes || description === undefined) throw node.error('Expected @description "…";');
     return false;
   });
   return { description, body };
@@ -134,6 +131,7 @@ function readRecipe(
   className: string,
   nodes: ChildNode[],
   description?: string,
+  expandApply?: ExpandApply,
 ): RecipeConfig {
   const variants: NonNullable<RecipeConfig["variants"]> = {};
   const defaults = new Map<string, Declaration>();
@@ -141,35 +139,21 @@ function readRecipe(
   for (const node of nodes) {
     if (node.type === "atrule" && node.name === "option") {
       const [axis, value, ...rest] = node.params.trim().split(/\s+/);
-      if (
-        !axis ||
-        !value ||
-        rest.length ||
-        !isName(axis) ||
-        !isName(value) ||
-        !node.nodes
-      ) {
+      if (!axis || !value || rest.length || !isName(axis) || !isName(value) || !node.nodes) {
         throw node.error("Expected @option <axis> <value> { … }");
       }
       const options = own(variants, axis) ?? (variants[axis] = {});
       if (Object.hasOwn(options, value))
         throw node.error(`Duplicate recipe option: ${axis} ${value}`);
-      options[value] = readStyles(node.nodes);
+      options[value] = readStyles(node.nodes, expandApply);
     } else if (node.type === "atrule" && node.name === "defaults") {
-      if (node.params || !node.nodes)
-        throw node.error("Expected @defaults { axis: value; }");
+      if (node.params || !node.nodes) throw node.error("Expected @defaults { axis: value; }");
       for (const decl of node.nodes) {
         if (decl.type === "comment") continue;
-        if (
-          decl.type !== "decl" ||
-          !isName(decl.prop) ||
-          !isName(decl.value) ||
-          decl.important
-        ) {
+        if (decl.type !== "decl" || !isName(decl.prop) || !isName(decl.value) || decl.important) {
           throw decl.error("Expected a recipe axis and value in @defaults");
         }
-        if (defaults.has(decl.prop))
-          throw decl.error(`Duplicate recipe default: ${decl.prop}`);
+        if (defaults.has(decl.prop)) throw decl.error(`Duplicate recipe default: ${decl.prop}`);
         defaults.set(decl.prop, decl);
       }
     } else {
@@ -179,22 +163,17 @@ function readRecipe(
   for (const [axis, decl] of defaults) {
     const options = own(variants, axis);
     if (!options || !Object.hasOwn(options, decl.value)) {
-      const expected = options
-        ? ` Expected one of: ${Object.keys(options).join(", ")}.`
-        : "";
+      const expected = options ? ` Expected one of: ${Object.keys(options).join(", ")}.` : "";
       const index = valueStart(decl);
-      throw decl.error(
-        `Recipe ${className} has no option ${axis} ${decl.value}.${expected}`,
-        {
-          index,
-          endIndex: index + decl.value.length,
-        },
-      );
+      throw decl.error(`Recipe ${className} has no option ${axis} ${decl.value}.${expected}`, {
+        index,
+        endIndex: index + decl.value.length,
+      });
     }
   }
   return {
     className,
-    base: readStyles(base),
+    base: readStyles(base, expandApply),
     ...(description === undefined ? {} : { description }),
     ...(Object.keys(variants).length === 0 ? {} : { variants }),
     ...(defaults.size === 0
@@ -207,79 +186,70 @@ function readRecipe(
   };
 }
 
-function readStyles(nodes: ChildNode[]): SystemStyleObject {
+function readStyles(nodes: ChildNode[], expandApply?: ExpandApply): SystemStyleObject {
   const styles: StyleObject = Object.create(null);
-  fillStyles(nodes, styles);
+  fillStyles(nodes, styles, expandApply);
   return styles as SystemStyleObject;
 }
 
-function fillStyles(nodes: ChildNode[], styles: StyleObject) {
+function fillStyles(nodes: readonly ChildNode[], styles: StyleObject, expandApply?: ExpandApply) {
   for (const node of nodes) {
     if (node.type === "comment") continue;
     if (node.type === "decl") {
-      styles[styleProp(node.prop)] =
-        node.value + (node.important ? " !important" : "");
+      const prop = styleProp(node.prop);
+      const previous = styles[prop];
+      if (!node.important && typeof previous === "string" && previous.endsWith(" !important"))
+        continue;
+      styles[prop] = node.value + (node.important ? " !important" : "");
+      continue;
+    }
+    if (node.type === "atrule" && node.name === "apply") {
+      const candidates = applyCandidates(node);
+      if (node.nodes || !candidates.length)
+        throw node.error("Expected @apply <utilities>; with no block");
+      if (candidates.some(({ name }) => name.startsWith("--")))
+        throw node.error("@apply in @panda accepts Tailwind utilities, not mixins");
+      if (expandApply) fillStyles(expandApply(node), styles);
       continue;
     }
     let key: string;
     if (node.type === "rule") {
       // CSS nesting can omit the parent selector; Panda needs it explicitly.
       key = node.selectors
-        .map((selector) =>
-          selector.includes("&") ? selector : `& ${selector}`,
-        )
+        .map((selector) => (selector.includes("&") ? selector : `& ${selector}`))
         .join(", ");
-    } else if (
-      node.type === "atrule" &&
-      node.nodes &&
-      /^(media|supports|container|starting-style)$/.test(node.name)
-    ) {
+    } else if (node.type === "atrule" && node.nodes && styleAtRules.includes(node.name)) {
       key = `@${node.name} ${node.params}`.trimEnd();
     } else {
       throw node.error(`Unsupported in @panda styles: @${node.name}`);
     }
     const previous = styles[key];
-    const nested: StyleObject =
-      typeof previous === "object" ? previous : Object.create(null);
-    fillStyles(node.nodes ?? [], nested);
+    const nested: StyleObject = typeof previous === "object" ? previous : Object.create(null);
+    fillStyles(node.nodes ?? [], nested, expandApply);
     styles[key] = nested;
   }
 }
 
-function collectReferences(
-  rule: AtRule,
-  references: PandaCssReference[],
-  file?: string,
-) {
-  rule.walkDecls((decl) => {
-    if (decl.parent?.type === "atrule" && decl.parent.name === "defaults")
+function collectStyleSites(rule: AtRule, out: PandaCss, file?: string) {
+  rule.walk((node) => {
+    if (node.type === "atrule" && node.name === "apply") {
+      for (const { name, index, endIndex } of applyCandidates(node)) {
+        (out.applies ??= []).push(styleSite(node, file, name, index, endIndex));
+      }
       return;
+    }
+    if (node.type !== "decl") return;
+    const decl = node;
+    if (decl.parent?.type === "atrule" && decl.parent.name === "defaults") return;
     const prop = styleProp(decl.prop);
     const start = valueStart(decl);
     const raw = decl.raws.value?.raw ?? decl.value;
-    const add = (
-      category: PandaCssReference["category"],
-      name: string,
-      index: number,
-    ) => {
-      const range = decl.rangeBy({ index, endIndex: index + name.length });
-      const { line, column } = range.start;
-      references.push({
-        category,
-        name,
-        file,
-        location: {
-          start: { line, column },
-          end: { line: range.end.line, column: range.end.column },
-        },
-      });
+    (out.declarations ??= []).push(styleSite(decl, file, decl.prop, 0));
+    const add = (category: PandaCssReference["category"], name: string, index: number) => {
+      out.references.push({ category, ...styleSite(decl, file, name, index) });
     };
     if (Object.hasOwn(compositionProps, prop)) {
-      add(
-        compositionProps[prop as keyof typeof compositionProps],
-        decl.value,
-        start,
-      );
+      add(compositionProps[prop as keyof typeof compositionProps], decl.value, start);
       return;
     }
     // Check explicit, no-fallback token() references, not CSS literals, var(), or text inside strings.
@@ -287,21 +257,97 @@ function collectReferences(
       /\/\*[\s\S]*?\*\/|"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|(?<![\w-])token\(\s*([\w.-]+)\s*\)/g,
     )) {
       const name = match[1];
-      if (name)
-        add(
-          "tokens",
-          name,
-          start + match.index + match[0].indexOf(name, "token(".length),
-        );
+      if (name) add("tokens", name, start + match.index + match[0].indexOf(name, "token(".length));
     }
   });
+}
+
+function styleSite(
+  node: AtRule | Declaration,
+  file: string | undefined,
+  name: string,
+  index: number,
+  endIndex = index + name.length,
+): PandaCssDeclaration {
+  const { start, end } = node.rangeBy({ index, endIndex });
+  return {
+    name,
+    file,
+    location: {
+      start: { line: start.line, column: start.column },
+      end: { line: end.line, column: end.column },
+    },
+  };
+}
+
+/** @apply candidates with PostCSS offsets relative to the start of the rule. */
+export function applyCandidates(rule: AtRule) {
+  const params = rule.raws.params?.raw ?? rule.params;
+  const offset = 1 + rule.name.length + (rule.raws.afterName?.length ?? 0);
+  return splitApplyCandidates(params).map(({ name, start, end }) => ({
+    name,
+    index: offset + start,
+    endIndex: offset + end,
+  }));
+}
+
+/** Split raw @apply parameters with half-open UTF-16 offsets into those parameters. */
+export function splitApplyCandidates(params: string) {
+  const candidates: { name: string; start: number; end: number }[] = [];
+  let candidate: (typeof candidates)[number] | undefined;
+  let quote: string | undefined;
+  let escaped = false;
+  // Tailwind splits on whitespace after removing comments. Comment markers
+  // inside strings are literal, but whitespace still splits the list there.
+  for (let i = 0; i < params.length; i++) {
+    const char = params[i]!;
+    if (escaped) escaped = false;
+    else if (char === "\\") escaped = true;
+    else if (quote) {
+      if (char === quote) quote = undefined;
+    } else if (char === '"' || char === "'") quote = char;
+    else if (char === "/" && params[i + 1] === "*") {
+      const close = params.indexOf("*/", i + 2);
+      if (close === -1) break;
+      i = close + 1;
+      continue;
+    }
+
+    if (/\s/.test(char)) candidate = undefined;
+    else if (candidate) {
+      candidate.name += char;
+      candidate.end = i + 1;
+    } else {
+      candidate = { name: char, start: i, end: i + 1 };
+      candidates.push(candidate);
+    }
+  }
+  return candidates;
+}
+
+/** The part of a candidate after its prefix and variants. */
+export function utilityBaseOffset(candidate: string) {
+  let base = 0;
+  let depth = 0;
+  let quote: string | undefined;
+  for (let i = 0; i < candidate.length; i++) {
+    const c = candidate[i];
+    if (c === "\\") i++;
+    else if (quote) {
+      if (c === quote) quote = undefined;
+    } else if (c === '"' || c === "'") quote = c;
+    else if (c === "[" || c === "(") depth++;
+    else if (c === "]" || c === ")") depth--;
+    else if (c === ":" && depth === 0) base = i + 1;
+  }
+  return base;
 }
 
 function valueStart(decl: Declaration) {
   return decl.prop.length + (decl.raws.between?.length ?? 1);
 }
 
-function styleProp(prop: string) {
+export function styleProp(prop: string) {
   if (prop.startsWith("--")) return prop;
   return prop
     .replace(/^-ms-/, "ms-")
@@ -309,10 +355,7 @@ function styleProp(prop: string) {
 }
 
 function isName(name: string) {
-  return (
-    /^[\w-]+$/.test(name) &&
-    !["__proto__", "constructor", "prototype"].includes(name)
-  );
+  return /^[\w-]+$/.test(name) && !["__proto__", "constructor", "prototype"].includes(name);
 }
 
 function own<T>(obj: Record<string, T>, key: string): T | undefined {

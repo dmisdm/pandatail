@@ -36,6 +36,22 @@ describe("extractTokens", () => {
     expect(tokens.some((t) => t.cssVar === "--color-x-1")).toBe(true);
   });
 
+  test("prefixed Tailwind themes keep Panda names and use emitted variable names", async () => {
+    const css =
+      '@import "tailwindcss" prefix(tw); @theme static { --color-panel: red; }';
+    const tokens = await extractTokens({ css });
+    expect(tokens).toContainEqual({
+      category: "colors",
+      path: ["panel"],
+      cssVar: "--tw-color-panel",
+      value: "var(--tw-color-panel)",
+    });
+    const preset = await tailwindPreset({ css });
+    expect(preset.theme?.tokens?.spacing?.["4"]).toEqual({
+      value: "calc(var(--tw-spacing) * 4)",
+    });
+  });
+
   test("loads style-only CSS exports and import-only plugins through Tailwind", async () => {
     const root = await mkdtemp(join(tmpdir(), "pandatail-css-"));
     try {
@@ -79,12 +95,17 @@ describe("tailwindPreset", () => {
   test("builds a Panda preset with var() references", async () => {
     const preset = await tailwindPreset({ cssPath: FIXTURE });
 
-    const colors = preset.theme?.tokens?.colors as Record<string, unknown> | undefined;
+    const colors = preset.theme?.tokens?.colors as
+      Record<string, unknown> | undefined;
     expect(colors).toBeDefined();
-    const brand = (colors as Record<string, Record<string, { value: string }>>).brand;
+    const brand = (colors as Record<string, Record<string, { value: string }>>)
+      .brand;
     expect(brand?.["500"]?.value).toBe("var(--color-brand-500)");
 
-    const radii = preset.theme?.tokens?.radii as Record<string, { value: string }>;
+    const radii = preset.theme?.tokens?.radii as Record<
+      string,
+      { value: string }
+    >;
     expect(radii.pill?.value).toBe("var(--radius-pill)");
   });
 });

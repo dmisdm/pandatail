@@ -3,13 +3,17 @@ import { existsSync, watch } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { checkProject, projectIssues, type CheckResult } from "./check";
-import { formatCheckDiagnostic } from "./diagnostics";
 import {
-  buildProject,
+  checkLoadedProject,
+  checkProject,
+  projectIssues,
+  type CheckResult,
+} from "./check";
+import { formatCheckDiagnostic, PandatailDiagnosticError } from "./diagnostics";
+import {
   createPandatailProject,
-  formatDiagnostic,
-  type BuildResult,
+  writeProject,
+  type BuildOptions,
   type PandatailOptions,
   type PandatailProject,
 } from "./project";
@@ -138,8 +142,8 @@ async function main() {
     outfile: command === "codegen" ? (false as const) : values.out,
   };
 
-  let project = await load(options);
-  report(project, run(project, buildOpts));
+  let project = await createPandatailProject(options);
+  run(project, buildOpts);
   if (command !== "watch") return;
 
   // --- watch -------------------------------------------------------------
@@ -155,17 +159,17 @@ async function main() {
     pending.clear();
     try {
       if (changed.some((p) => project.dependencies.includes(p))) {
-        project = await load(options);
-        report(project, run(project, buildOpts));
+        project = await createPandatailProject(options);
+        run(project, buildOpts);
         return;
       }
       for (const file of changed) {
         if (existsSync(file)) project.compiler.refreshFile(file);
         else project.compiler.removeFile(file);
       }
-      report(project, run(project, { ...buildOpts, codegen: false }), true);
-    } catch (e) {
-      console.error(`pandatail: ${(e as Error).message}`);
+      run(project, { ...buildOpts, codegen: false }, true);
+    } catch (error) {
+      reportError(error);
     }
   };
 
@@ -207,21 +211,16 @@ async function readShadcnCss(cwd = process.cwd()): Promise<string> {
   return resolve(cwd, css);
 }
 
-async function load(options: PandatailOptions) {
-  const project = await createPandatailProject(options);
-  for (const w of project.warnings) console.warn(`pandatail: warning: ${w}`);
-  return project;
-}
-
-function run(
-  project: PandatailProject,
-  opts: Parameters<typeof buildProject>[1],
-) {
-  return buildProject(project, opts);
-}
-
-function report(project: PandatailProject, r: BuildResult, quiet = false) {
-  for (const d of r.diagnostics) console.warn(formatDiagnostic(d));
+function run(project: PandatailProject, opts: BuildOptions, quiet = false) {
+  const checked = checkLoadedProject(project);
+  if (checked.diagnostics.some((issue) => issue.severity === "error")) {
+    throw new PandatailDiagnosticError(checked.diagnostics);
+  }
+  const r = writeProject(project, checked, opts);
+  if (r.diagnostics.some((issue) => issue.severity === "error")) {
+    throw new PandatailDiagnosticError(r.diagnostics);
+  }
+  for (const d of r.diagnostics) console.warn(formatCheckDiagnostic(d));
   const rel = (p: string) => relative(project.cwd, p) || p;
   const parts = [`${r.files.length} source file(s)`];
   if (r.artifacts)
@@ -230,7 +229,18 @@ function report(project: PandatailProject, r: BuildResult, quiet = false) {
   if (!quiet || r.cssPath) console.log(`pandatail: ${parts.join(", ")}`);
 }
 
-main().catch((e) => {
-  console.error(`pandatail: ${(e as Error).message}`);
-  process.exit(1);
+function reportError(error: unknown) {
+  if (error instanceof PandatailDiagnosticError) {
+    for (const issue of error.diagnostics)
+      console.error(formatCheckDiagnostic(issue));
+  } else {
+    console.error(
+      `pandatail: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+}
+
+main().catch((error) => {
+  reportError(error);
+  process.exitCode = 1;
 });

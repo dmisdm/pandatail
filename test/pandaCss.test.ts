@@ -52,6 +52,36 @@ test("@panda builds typed compositions and a recipe using Tailwind tokens", () =
     );
   }));
 
+test("@slot emits part styles and option overrides in a generated recipe", () =>
+  withTemp(async (dir) => {
+    writeFileSync(join(dir, css), `
+      @theme { --color-panel: #ddeeff; }
+      @panda recipe card {
+        @slot root { @apply bg-panel; }
+        @slot title { color: red; }
+        @option density compact { @slot title { padding: 4px; } }
+        @defaults { density: compact; }
+      }
+    `);
+    const project = await createPandatailProject({
+      cwd: dir,
+      css,
+      config: { staticCss: { recipes: "*" } },
+    });
+    const result = buildProject(project);
+    expect(result.diagnostics).toEqual([]);
+    const output = readFileSync(result.cssPath!, "utf8");
+    expect(output).toMatch(/\.card__root\s*\{[^}]*background-color: var\(--color-panel\);/);
+    expect(output).toMatch(/\.card__title\s*\{[^}]*color: red;/);
+    expect(output).toMatch(/\.card__title--density_compact\s*\{[^}]*padding: 4px;/);
+    // Import the runtime generated into this test's temporary directory.
+    const { card } = await import(join(dir, "styled-system/recipes/card.js"));
+    expect(card()).toMatchObject({
+      root: expect.stringContaining("card__root"),
+      title: expect.stringContaining("card__title--density_compact"),
+    });
+  }));
+
 test("Tailwind @reference keeps Panda definitions out of emitted CSS", async () => {
   const input = readFileSync(join(cwd, css), "utf8");
   const tailwind = await compile(input, { base: cwd, onDependency: () => {} });
@@ -396,6 +426,18 @@ test.each([
   [
     "@panda layer-style surface { color: red; } @panda layer-style surface.raised { color: blue; }",
     "a style cannot also be a group",
+  ],
+  [
+    "@panda recipe card { @slot root {} @option density compact { @slot title {} } }",
+    "Unknown recipe slot: title",
+  ],
+  [
+    "@panda recipe card { @slot root {} @slot root { color: red; } }",
+    "Duplicate recipe slot: root",
+  ],
+  [
+    "@panda recipe card { @slot root {} padding: 1rem; }",
+    "Expected @slot <name>",
   ],
   [
     "@media (hover: hover) { @panda text-style title { font-size: 1rem; } }",

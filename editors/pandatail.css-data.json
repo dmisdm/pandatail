@@ -3,6 +3,7 @@
   "atDirectives": [
     { "name": "@panda", "description": "Pandatail configuration. Use @panda <text-style | layer-style | animation-style | recipe> <name> { … }, or @panda config \"./panda.json\";." },
     { "name": "@option", "description": "Inside a @panda recipe, declare a variant with @option <axis> <value> { … }." },
+    { "name": "@slot", "description": "Declare styles for a named part of a slot recipe. Options can override slots declared in the recipe base." },
     { "name": "@defaults", "description": "Inside a @panda recipe, select defaults with @defaults { axis: value; }." },
     { "name": "@description", "description": "Annotate a Pandatail style or recipe with @description \"…\";." }
   ],

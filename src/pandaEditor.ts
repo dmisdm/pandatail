@@ -72,10 +72,10 @@ const queries = styleAtRules.map((name) => `@${name}`);
 const kindPrelude = /^\s*@panda\s+([\w-]*)$/;
 const wordPrelude = /^\s*(@?[\w-]*)$/;
 
-type Scope = "root" | "composition" | "recipe" | "style" | "other";
+type Scope = "root" | "composition" | "recipe" | "option" | "style" | "other";
 
 function styleScope(scope: Scope) {
-  return scope === "composition" || scope === "recipe" || scope === "style";
+  return scope === "composition" || scope === "recipe" || scope === "option" || scope === "style";
 }
 
 function nestedScope(parent: Scope, prelude: string): Scope {
@@ -88,7 +88,8 @@ function nestedScope(parent: Scope, prelude: string): Scope {
   if (styleScope(parent)) {
     if (!rule && !/^\s*--[\w-]+\s*:/.test(prelude)) return "style";
     if (rule && styleAtRules.includes(rule)) return "style";
-    if (parent === "recipe" && rule === "option") return "style";
+    if (parent === "recipe" && rule === "option") return "option";
+    if ((parent === "recipe" || parent === "option") && rule === "slot") return "style";
   }
   return "other";
 }
@@ -122,7 +123,9 @@ function atRules(scope: Scope) {
     case "composition":
       return ["@description", "@apply", ...queries];
     case "recipe":
-      return ["@description", "@option", "@defaults", "@apply", ...queries];
+      return ["@description", "@slot", "@option", "@defaults", "@apply", ...queries];
+    case "option":
+      return ["@slot", "@apply", ...queries];
     case "style":
       return ["@apply", ...queries];
     default:

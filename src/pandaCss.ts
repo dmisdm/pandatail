@@ -1,4 +1,4 @@
-import type { LayerStyles, RecipeConfig, SystemStyleObject } from "@pandacss/dev";
+import type { LayerStyles, RecipeConfig, SlotRecipeConfig, SystemStyleObject } from "@pandacss/dev";
 import type { AtRule, ChildNode, Declaration } from "postcss";
 import type { Diagnostic } from "@pandacss/compiler-shared";
 import { resolve } from "node:path";
@@ -27,6 +27,7 @@ type ExpandApply = (rule: AtRule) => readonly ChildNode[];
 export interface PandaCss {
   theme: Partial<Record<CompositionKind, CompositionTree>> & {
     recipes?: Record<string, RecipeConfig>;
+    slotRecipes?: Record<string, SlotRecipeConfig>;
   };
   /** The last config in merge order. */
   configFile?: string;
@@ -76,7 +77,17 @@ export function readPandaRule(
   const { description, body } = readBody(rule.nodes);
   if (kind === "recipe") {
     if (!isName(name) || !/^[a-z_]/i.test(name)) throw rule.error(`Invalid recipe name: ${name}`);
-    (out.theme.recipes ??= {})[name] = readRecipe(name, body, description, expandApply);
+    if (body.some((node) => node.type === "atrule" && node.name === "slot")) {
+      const slots = new Set<string>();
+      const recipe = readRecipe(name, body, description, (nodes, option) =>
+        readSlots(nodes, slots, option, expandApply),
+      );
+      (out.theme.slotRecipes ??= {})[name] = { ...recipe, slots: [...slots] };
+    } else {
+      (out.theme.recipes ??= {})[name] = readRecipe(name, body, description, (nodes) =>
+        readStyles(nodes, expandApply),
+      );
+    }
     if (!expandApply) collectStyleSites(rule, out, file);
     return;
   }
@@ -129,13 +140,13 @@ function readBody(nodes: ChildNode[]) {
   return { description, body };
 }
 
-function readRecipe(
+function readRecipe<T>(
   className: string,
   nodes: ChildNode[],
-  description?: string,
-  expandApply?: ExpandApply,
-): RecipeConfig {
-  const variants: NonNullable<RecipeConfig["variants"]> = {};
+  description: string | undefined,
+  read: (nodes: ChildNode[], option: boolean) => T,
+) {
+  const variants: Record<string, Record<string, ChildNode[]>> = {};
   const defaults = new Map<string, Declaration>();
   const base: ChildNode[] = [];
   for (const node of nodes) {
@@ -147,7 +158,7 @@ function readRecipe(
       const options = own(variants, axis) ?? (variants[axis] = {});
       if (Object.hasOwn(options, value))
         throw node.error(`Duplicate recipe option: ${axis} ${value}`);
-      options[value] = readStyles(node.nodes, expandApply);
+      options[value] = node.nodes;
     } else if (node.type === "atrule" && node.name === "defaults") {
       if (node.params || !node.nodes) throw node.error("Expected @defaults { axis: value; }");
       for (const decl of node.nodes) {
@@ -173,11 +184,23 @@ function readRecipe(
       });
     }
   }
+  const baseStyles = read(base, false);
   return {
     className,
-    base: readStyles(base, expandApply),
+    base: baseStyles,
     ...(description === undefined ? {} : { description }),
-    ...(Object.keys(variants).length === 0 ? {} : { variants }),
+    ...(Object.keys(variants).length === 0
+      ? {}
+      : {
+          variants: Object.fromEntries(
+            Object.entries(variants).map(([axis, options]) => [
+              axis,
+              Object.fromEntries(
+                Object.entries(options).map(([value, nodes]) => [value, read(nodes, true)]),
+              ),
+            ]),
+          ),
+        }),
     ...(defaults.size === 0
       ? {}
       : {
@@ -186,6 +209,27 @@ function readRecipe(
           ),
         }),
   };
+}
+
+function readSlots(
+  nodes: ChildNode[],
+  slots: Set<string>,
+  option: boolean,
+  expandApply?: ExpandApply,
+): Record<string, SystemStyleObject> {
+  const styles: Record<string, SystemStyleObject> = {};
+  for (const node of nodes) {
+    if (node.type === "comment") continue;
+    if (node.type !== "atrule" || node.name !== "slot" || !isName(node.params) || !node.nodes) {
+      throw node.error("Expected @slot <name> { … } inside the slot recipe or its option");
+    }
+    const name = node.params;
+    if (Object.hasOwn(styles, name)) throw node.error(`Duplicate recipe slot: ${name}`);
+    if (!option) slots.add(name);
+    else if (!slots.has(name)) throw node.error(`Unknown recipe slot: ${name}`);
+    styles[name] = readStyles(node.nodes, expandApply);
+  }
+  return styles;
 }
 
 function readStyles(nodes: ChildNode[], expandApply?: ExpandApply): SystemStyleObject {

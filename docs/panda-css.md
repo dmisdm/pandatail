@@ -97,7 +97,22 @@ Define a named component style. Declarations and CSS nesting directly inside the
 }
 ```
 
-Recipe names aren't dotted and must start with a letter or underscore. Use `@panda config` for slot recipes, compound variants, or other options without CSS shorthand.
+Recipe names aren't dotted and must start with a letter or underscore. Use `@panda config` for compound variants or other options without CSS shorthand.
+
+### Slot recipes
+
+Use `@slot` blocks instead of base declarations when a component has multiple styled parts. Base blocks declare the slots; each `@option` can override one or more of those slots. The generated recipe returns classes keyed by slot name.
+
+```css
+@panda recipe card {
+  @slot root { @apply rounded-lg; }
+  @slot title { text-style: heading.lg; }
+  @option density compact {
+    @slot root { padding: 0.75rem; }
+  }
+  @defaults { density: compact; }
+}
+```
 
 ## `config`
 

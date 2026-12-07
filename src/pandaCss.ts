@@ -28,7 +28,10 @@ export interface PandaCss {
   theme: Partial<Record<CompositionKind, CompositionTree>> & {
     recipes?: Record<string, RecipeConfig>;
   };
+  /** The last config in merge order. */
   configFile?: string;
+  /** Distinct config paths in stylesheet traversal order, from lowest to highest priority. */
+  configFiles?: string[];
   references: PandaCssReference[];
   declarations?: PandaCssDeclaration[];
   applies?: PandaCssDeclaration[];
@@ -57,13 +60,12 @@ export function readPandaRule(
     if (rule.nodes || !path?.endsWith(".json")) {
       throw rule.error('Expected @panda config "./panda.json";');
     }
-    const file = resolve(base, path);
-    if (out.configFile && out.configFile !== file) {
-      throw rule.error(
-        `Only one @panda config file is supported (already using ${out.configFile})`,
-      );
+    const configFile = resolve(base, path);
+    const configFiles = (out.configFiles ??= []);
+    if (!configFiles.includes(configFile)) {
+      configFiles.push(configFile);
+      out.configFile = configFile;
     }
-    out.configFile = file;
     return;
   }
 

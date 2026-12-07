@@ -105,9 +105,9 @@ Recipe names aren't dotted and must start with a letter or underscore. Use `@pan
 @panda config "./panda.json";
 ```
 
-Load one plain Panda JSON config for the project. The path is relative to the stylesheet with the directive, but settings such as `include` and `outdir` still resolve from the project root. This can define semantic tokens, slot recipes, compound variants, `staticCss`, `strictTokens`, etc. Use a JS/TS config for JavaScript-backed transforms.
+Load a plain Panda JSON config. The path is relative to the stylesheet with the directive, but settings such as `include` and `outdir` still resolve from the consuming project root. Use `@source` in shared CSS to declare scan paths relative to that stylesheet. JSON can define semantic tokens, slot recipes, compound variants, `staticCss`, `strictTokens`, etc. Use a JS/TS config for JavaScript-backed transforms.
 
-Precedence, from lowest to highest: Panda presets → Tailwind and `@panda` styles → JSON config → explicit Panda config → explicit CLI or API options. The standalone `tailwindPreset()` API reads the styles and recipes, not the project-level JSON config.
+Pandatail merges distinct config files in the order their directives are first encountered, including in `@import` and `@reference`d stylesheets. Put the consuming project's `@panda config` after its imports to override settings from the shared stylesheet. Precedence, from lowest to highest: Panda presets → Tailwind and `@panda` styles → JSON configs → explicit Panda config → explicit CLI or API options. The standalone `tailwindPreset()` API reads the styles and recipes, not the project-level JSON configs.
 
 ## `@description`
 

@@ -121,6 +121,15 @@ inside that stylesheet still resolve from its own directory. Add `@import "tailw
 consumer if the shared stylesheet doesn't already import it. Use `@theme static` for variables
 used only by Panda, and keep loading the consumer's generated Panda CSS after Tailwind.
 
+Run Pandatail from the consumer with its own CSS entry. It scans both sets of sources and writes
+`styled-system/` in the consumer, without a `panda lib` build. If shared component source imports
+Panda helpers through an alias (e.g. `@system/jsx`), set `importMap` to that alias and point your
+bundler and TypeScript at the consumer's generated directory.
+
+To set consumer-specific options, add `@panda config "./panda.json";` after the imports. If the
+shared stylesheet also declares a config, its JSON is loaded first, so the consumer can extend the
+shared theme or override project settings such as `outdir`. See the [config reference](docs/panda-css.md#config).
+
 You can also use `@import "@acme/design-system";` if the package root export has a CSS `style`
 condition **before** its JS fallback, e.g. `".": { "style": "./src/style.css", "default": "./src/index.ts" }`.
 The explicit `./style.css` export is clearer and doesn't expose the internal `src` path.
@@ -284,7 +293,7 @@ const { cssPath, diagnostics } = buildProject(project);
 
 Prefer your own `panda.config.ts`? `tailwindPreset({ cssPath })` is async and returns a normal Panda preset
 (use top-level `await` in the config). It includes the `@panda` style and recipe definitions; only
-Pandatail's project loader uses the project-level `@panda config` JSON.
+Pandatail's project loader uses the project-level `@panda config` JSON files.
 
 ## Limitations
 

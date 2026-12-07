@@ -23,7 +23,7 @@ export interface CssScan {
   excludes: string[];
   /** `@custom-variant` rules, mapped to Panda condition values. */
   conditions: Record<string, string>;
-  /** Panda-specific definitions and optional JSON config from `@panda`. */
+  /** Panda-specific definitions and JSON config paths from `@panda`. */
   panda?: PandaCss;
   /** Things we saw but could not translate. */
   warnings: string[];

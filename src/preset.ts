@@ -97,7 +97,7 @@ export async function loadTailwind(
  * Build a PandaCSS preset whose token layer references the CSS custom
  * properties that Tailwind v4 emits from the user's `@theme` blocks, and whose
  * conditions mirror the stylesheet's `@custom-variant`s. Includes the theme
- * entries declared with `@panda` (not its project-level JSON config).
+ * entries declared with `@panda` (not the project-level JSON configs).
  *
  * Tailwind owns the values; Panda owns the typed API. There is no value
  * duplication: every Panda token resolves to `var(--<tailwind-name>)`.

@@ -33,7 +33,7 @@ export interface PandatailOptions {
   cwd?: string;
   /**
    * Optional overrides: a path to `panda.config.ts` or an inline config object.
-   * Merged on top of the stylesheet and its optional `@panda config` JSON.
+   * Merged on top of the stylesheet and any `@panda config` JSON.
    */
   config?: string | AnyConfig;
   /** Source globs for Panda to scan. Replaces the default and the config's `include`. */
@@ -116,9 +116,9 @@ export async function resolvePandatailConfig(
     (file) => file === cssPath || !file.split(sep).includes("node_modules"),
   );
 
-  const cssConfigFile = tw.scan.panda?.configFile;
-  const cssConfig = cssConfigFile ? await readCssConfig(cssConfigFile) : {};
-  if (cssConfigFile) dependencies.push(cssConfigFile);
+  const cssConfigFiles = tw.scan.panda?.configFiles ?? [];
+  const cssConfigs = await Promise.all(cssConfigFiles.map(readCssConfig));
+  dependencies.push(...cssConfigFiles);
 
   let user: AnyConfig = {};
   if (typeof opts.config === "string") {
@@ -130,23 +130,25 @@ export async function resolvePandatailConfig(
     user = opts.config;
   }
 
-  const { presets: cssPresetList, ...cssRest } = cssConfig;
-  const { presets: userPresetList, ...userRest } = user;
+  const configs = [...cssConfigs, user];
   const presets = await resolvePresets(
-    [...(cssPresetList ?? []), ...(userPresetList ?? [])],
+    configs.flatMap(({ presets }) => presets ?? []),
     cwd,
   );
+  const overrides = configs.map(({ presets, ...rest }) => rest);
 
   const include =
     opts.include ??
     unique([
-      ...(userRest.include ?? cssRest.include ?? [`./src/**/*.${DEFAULT_EXT}`]),
+      ...(overrides.findLast((entry) => entry.include != null)?.include ?? [
+        `./src/**/*.${DEFAULT_EXT}`,
+      ]),
       ...tw.scan.sources.map((p) => sourceToGlob(p, cwd)),
     ]);
   const exclude =
     opts.exclude ??
     unique([
-      ...(userRest.exclude ?? cssRest.exclude ?? []),
+      ...(overrides.findLast((entry) => entry.exclude != null)?.exclude ?? []),
       ...tw.scan.excludes.map((p) => sourceToGlob(p, cwd)),
     ]);
 
@@ -172,15 +174,14 @@ export async function resolvePandatailConfig(
     if (opts[key] !== undefined) finalOverrides[key] = opts[key];
   }
 
-  // Lowest → highest. Tailwind tokens and @panda styles win over presets;
-  // the stylesheet's JSON config and explicit user config can override both.
+  // Lowest → highest. JSON configs override CSS definitions in import order;
+  // the consumer's explicit config and options still have the final say.
   const merged = mergeConfigs([
     defaults,
     presetBase as AnyConfig,
     ...presets,
     tw.preset as AnyConfig,
-    cssRest,
-    userRest,
+    ...overrides,
     finalOverrides,
   ] as never) as AnyConfig;
 

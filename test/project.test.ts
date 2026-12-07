@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
+  appendFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { checkLoadedProject, checkProject } from "../src/check";
 import { buildProject, createPandatailProject } from "../src/project";
 
@@ -95,6 +96,65 @@ describe("linked workspace stylesheets", () => {
     expect(css).toContain(".linked\\:bg_workspace:where(.linked, .linked *)");
     expect(css).toContain(".workspaceCard");
     expect(css).toContain("border-radius: 7px");
+  });
+
+  test("the consumer builds shared components and local stories with its own config", async () => {
+    const { cwd, style, usage } = linkedWorkspace();
+    const sharedConfig = join(dirname(style), "panda.json");
+    appendFileSync(style, '\n@panda config "./panda.json";');
+    writeFileSync(
+      sharedConfig,
+      JSON.stringify({
+        outdir: "library-output",
+        theme: { extend: { tokens: { spacing: { 16: { value: "4rem" } } } } },
+      }),
+    );
+    writeFileSync(
+      usage,
+      'import { workspaceCard } from "@system/recipes"; export const card = workspaceCard();',
+    );
+
+    mkdirSync(join(cwd, ".storybook"));
+    mkdirSync(join(cwd, "stories"));
+    const story = join(cwd, "stories/specimen.tsx");
+    const localConfig = join(cwd, ".storybook/panda.json");
+    writeFileSync(
+      join(cwd, ".storybook/preview.css"),
+      `
+      @import "@gaile-lms/design-system/style.css";
+      @source "../stories";
+      @panda config "./panda.json";
+      @panda text-style specimen { font-size: 2rem; }
+      `,
+    );
+    writeFileSync(
+      localConfig,
+      JSON.stringify({
+        importMap: "@system",
+        outdir: "styled-system",
+        staticCss: { css: [{ properties: { textStyle: ["specimen"] } }] },
+      }),
+    );
+    writeFileSync(
+      story,
+      'import { Grid } from "@system/jsx"; export const Specimen = <Grid gap="16" />;',
+    );
+
+    const project = await createPandatailProject({
+      cwd,
+      css: ".storybook/preview.css",
+    });
+    expect(project.outdir).toBe(join(cwd, "styled-system"));
+    expect(project.dependencies).toContain(sharedConfig);
+    expect(project.dependencies).toContain(localConfig);
+    const result = buildProject(project);
+    expect(result.files.sort()).toEqual([story, usage].sort());
+    expect(result.diagnostics).toEqual([]);
+    const css = readFileSync(result.cssPath!, "utf8");
+    expect(css).toContain(".workspaceCard");
+    expect(css).toContain(".textStyle_specimen");
+    expect(css).toMatch(/\.gap_16\s*\{\s*gap: var\(--spacing-16\);/);
+    expect(css).toContain("--spacing-16: 4rem;");
   });
 
   test("unexported package styles keep Tailwind's resolution error", async () => {

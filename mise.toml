@@ -1,2 +1,16 @@
 [tools]
 bun = "latest"
+
+[tasks."install:packages"]
+description = "Install Pandatail's packages from bun.lock"
+run = "bun install --frozen-lockfile"
+
+[tasks.build]
+description = "Build Pandatail JavaScript and types"
+depends = ["install:packages"]
+run = "bun run build"
+
+[tasks.link]
+description = "Build and register the local Pandatail package for Bun workspaces"
+depends = ["build"]
+run = "bun link"

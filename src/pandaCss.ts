@@ -1,4 +1,4 @@
-import type { LayerStyles, RecipeConfig, SystemStyleObject } from "@pandacss/dev";
+import type { LayerStyles, RecipeConfig, SlotRecipeConfig, SystemStyleObject } from "@pandacss/dev";
 import type { AtRule, ChildNode, Declaration } from "postcss";
 import type { Diagnostic } from "@pandacss/compiler-shared";
 import { resolve } from "node:path";
@@ -27,6 +27,7 @@ type ExpandApply = (rule: AtRule) => readonly ChildNode[];
 export interface PandaCss {
   theme: Partial<Record<CompositionKind, CompositionTree>> & {
     recipes?: Record<string, RecipeConfig>;
+    slotRecipes?: Record<string, SlotRecipeConfig>;
   };
   /** The last config in merge order. */
   configFile?: string;
@@ -76,7 +77,7 @@ export function readPandaRule(
   const { description, body } = readBody(rule.nodes);
   if (kind === "recipe") {
     if (!isName(name) || !/^[a-z_]/i.test(name)) throw rule.error(`Invalid recipe name: ${name}`);
-    (out.theme.recipes ??= {})[name] = readRecipe(name, body, description, expandApply);
+    setRecipe(out, name, readRecipe(name, body, description, expandApply));
     if (!expandApply) collectStyleSites(rule, out, file);
     return;
   }
@@ -95,6 +96,15 @@ export function readPandaRule(
     rule,
   );
   if (!expandApply) collectStyleSites(rule, out, file);
+}
+
+function setRecipe(out: PandaCss, name: string, recipe: RecipeConfig | SlotRecipeConfig) {
+  const { theme } = out;
+  // A later definition replaces an earlier one of the same name, whatever its kind.
+  if (theme.recipes) delete theme.recipes[name];
+  if (theme.slotRecipes) delete theme.slotRecipes[name];
+  if ("slots" in recipe) (theme.slotRecipes ??= {})[name] = recipe;
+  else (theme.recipes ??= {})[name] = recipe;
 }
 
 function setComposition(tree: CompositionTree, path: string[], style: Composition, rule: AtRule) {
@@ -129,63 +139,156 @@ function readBody(nodes: ChildNode[]) {
   return { description, body };
 }
 
+type SlotStyles = Record<string, SystemStyleObject>;
+type RecipeVariants = Record<string, Record<string, unknown>>;
+type CompoundVariant = Record<string, unknown>;
+
+function isSlot(node: ChildNode): node is AtRule {
+  return node.type === "atrule" && node.name === "slot";
+}
+
 function readRecipe(
   className: string,
   nodes: ChildNode[],
   description?: string,
   expandApply?: ExpandApply,
-): RecipeConfig {
-  const variants: NonNullable<RecipeConfig["variants"]> = {};
-  const defaults = new Map<string, Declaration>();
+): RecipeConfig | SlotRecipeConfig {
+  const options: AtRule[] = [];
+  const compounds: AtRule[] = [];
+  const defaultsRules: AtRule[] = [];
   const base: ChildNode[] = [];
   for (const node of nodes) {
-    if (node.type === "atrule" && node.name === "option") {
-      const [axis, value, ...rest] = node.params.trim().split(/\s+/);
-      if (!axis || !value || rest.length || !isName(axis) || !isName(value) || !node.nodes) {
-        throw node.error("Expected @option <axis> <value> { … }");
+    if (node.type === "atrule" && node.name === "option") options.push(node);
+    else if (node.type === "atrule" && node.name === "compound") compounds.push(node);
+    else if (node.type === "atrule" && node.name === "defaults") defaultsRules.push(node);
+    else base.push(node);
+  }
+  const slotted =
+    base.some(isSlot) || [...options, ...compounds].some((node) => node.nodes?.some(isSlot));
+  const slots = new Set<string>();
+  const read = (body: ChildNode[], where: string) =>
+    slotted ? readSlots(body, slots, where, expandApply) : readStyles(body, expandApply);
+
+  const baseStyles = read(base, "a recipe");
+  const variants: RecipeVariants = {};
+  for (const node of options) {
+    const [axis, value] = readOptionHead(node);
+    const axisOptions = own(variants, axis) ?? (variants[axis] = {});
+    if (Object.hasOwn(axisOptions, value))
+      throw node.error(`Duplicate recipe option: ${axis} ${value}`);
+    axisOptions[value] = read(node.nodes!, "an @option");
+  }
+  const compoundVariants = compounds.map((node) =>
+    readCompound(className, node, variants, (body) => read(body, "a @compound")),
+  );
+  const defaults = readDefaults(className, defaultsRules, variants);
+  const extras = {
+    ...(description === undefined ? {} : { description }),
+    ...(Object.keys(variants).length === 0 ? {} : { variants }),
+    ...(Object.keys(defaults).length === 0 ? {} : { defaultVariants: defaults }),
+    ...(compoundVariants.length === 0 ? {} : { compoundVariants }),
+  };
+  if (slotted) {
+    return { className, slots: [...slots], base: baseStyles, ...extras } as SlotRecipeConfig;
+  }
+  return { className, base: baseStyles, ...extras } as RecipeConfig;
+}
+
+function readOptionHead(node: AtRule) {
+  const [axis, value, ...rest] = node.params.trim().split(/\s+/);
+  if (!axis || !value || rest.length || !isName(axis) || !isName(value) || !node.nodes) {
+    throw node.error("Expected @option <axis> <value> { … }");
+  }
+  return [axis, value] as const;
+}
+
+function readDefaults(className: string, rules: AtRule[], variants: RecipeVariants) {
+  const defaults = new Map<string, Declaration>();
+  for (const node of rules) {
+    if (node.params || !node.nodes) throw node.error("Expected @defaults { axis: value; }");
+    for (const decl of node.nodes) {
+      if (decl.type === "comment") continue;
+      if (decl.type !== "decl" || !isName(decl.prop) || !isName(decl.value) || decl.important) {
+        throw decl.error("Expected a recipe axis and value in @defaults");
       }
-      const options = own(variants, axis) ?? (variants[axis] = {});
-      if (Object.hasOwn(options, value))
-        throw node.error(`Duplicate recipe option: ${axis} ${value}`);
-      options[value] = readStyles(node.nodes, expandApply);
-    } else if (node.type === "atrule" && node.name === "defaults") {
-      if (node.params || !node.nodes) throw node.error("Expected @defaults { axis: value; }");
-      for (const decl of node.nodes) {
-        if (decl.type === "comment") continue;
-        if (decl.type !== "decl" || !isName(decl.prop) || !isName(decl.value) || decl.important) {
-          throw decl.error("Expected a recipe axis and value in @defaults");
-        }
-        if (defaults.has(decl.prop)) throw decl.error(`Duplicate recipe default: ${decl.prop}`);
-        defaults.set(decl.prop, decl);
-      }
-    } else {
-      base.push(node);
+      if (defaults.has(decl.prop)) throw decl.error(`Duplicate recipe default: ${decl.prop}`);
+      defaults.set(decl.prop, decl);
     }
   }
   for (const [axis, decl] of defaults) {
-    const options = own(variants, axis);
-    if (!options || !Object.hasOwn(options, decl.value)) {
-      const expected = options ? ` Expected one of: ${Object.keys(options).join(", ")}.` : "";
-      const index = valueStart(decl);
-      throw decl.error(`Recipe ${className} has no option ${axis} ${decl.value}.${expected}`, {
-        index,
-        endIndex: index + decl.value.length,
-      });
-    }
+    const index = valueStart(decl);
+    assertOption(className, variants, axis, decl.value, decl, index, index + decl.value.length);
   }
-  return {
-    className,
-    base: readStyles(base, expandApply),
-    ...(description === undefined ? {} : { description }),
-    ...(Object.keys(variants).length === 0 ? {} : { variants }),
-    ...(defaults.size === 0
-      ? {}
-      : {
-          defaultVariants: Object.fromEntries(
-            [...defaults].map(([axis, decl]) => [axis, decl.value]),
-          ),
-        }),
-  };
+  return Object.fromEntries([...defaults].map(([axis, decl]) => [axis, decl.value]));
+}
+
+function assertOption(
+  className: string,
+  variants: RecipeVariants,
+  axis: string,
+  value: string,
+  node: AtRule | Declaration,
+  index: number,
+  endIndex: number,
+) {
+  const options = own(variants, axis);
+  if (options && Object.hasOwn(options, value)) return;
+  const expected = options ? ` Expected one of: ${Object.keys(options).join(", ")}.` : "";
+  throw node.error(`Recipe ${className} has no option ${axis} ${value}.${expected}`, {
+    index,
+    endIndex,
+  });
+}
+
+function readCompound(
+  className: string,
+  node: AtRule,
+  variants: RecipeVariants,
+  readCss: (body: ChildNode[]) => unknown,
+): CompoundVariant {
+  if (!node.nodes) throw node.error("Expected @compound <axis>=<value> … { … }");
+  const raw = node.raws.params?.raw ?? node.params;
+  const offset = 1 + node.name.length + (node.raws.afterName?.length ?? 0);
+  const pairs = splitApplyCandidates(raw);
+  if (!pairs.length) throw node.error("Expected @compound <axis>=<value> … { … }");
+  const match: CompoundVariant = {};
+  for (const { name, start, end } of pairs) {
+    const [axis, value, ...rest] = name.split("=");
+    const index = offset + start;
+    const range = { index, endIndex: offset + end };
+    if (!axis || !value || rest.length || !isName(axis) || !isName(value)) {
+      throw node.error(`Expected @compound <axis>=<value> pairs, got ${name}`, range);
+    }
+    if (Object.hasOwn(match, axis)) throw node.error(`Duplicate @compound axis: ${axis}`, range);
+    const valueIndex = index + axis.length + 1;
+    assertOption(className, variants, axis, value, node, valueIndex, valueIndex + value.length);
+    // Panda's runtime compares compound values with ===, and passes booleans for true/false variants.
+    match[axis] = value === "true" ? true : value === "false" ? false : value;
+  }
+  return { ...match, css: readCss(node.nodes) };
+}
+
+/** Read the @slot blocks of a slot recipe base, @option or @compound. */
+function readSlots(
+  nodes: ChildNode[],
+  slots: Set<string>,
+  where: string,
+  expandApply?: ExpandApply,
+): SlotStyles {
+  const result: Record<string, StyleObject> = Object.create(null);
+  for (const node of nodes) {
+    if (node.type === "comment") continue;
+    if (!isSlot(node)) {
+      throw node.error(
+        `Declarations in a slot recipe belong inside an @slot block (found in ${where})`,
+      );
+    }
+    const name = node.params.trim();
+    if (!name || !isName(name) || !node.nodes) throw node.error("Expected @slot <name> { … }");
+    slots.add(name);
+    fillStyles(node.nodes, (result[name] ??= Object.create(null) as StyleObject), expandApply);
+  }
+  return result as SlotStyles;
 }
 
 function readStyles(nodes: ChildNode[], expandApply?: ExpandApply): SystemStyleObject {
@@ -222,6 +325,10 @@ function fillStyles(nodes: readonly ChildNode[], styles: StyleObject, expandAppl
         .join(", ");
     } else if (node.type === "atrule" && node.nodes && styleAtRules.includes(node.name)) {
       key = `@${node.name} ${node.params}`.trimEnd();
+    } else if (node.type === "atrule" && node.name === "slot") {
+      throw node.error(
+        "@slot must be directly inside a @panda recipe, @option or @compound, and cannot be nested",
+      );
     } else {
       throw node.error(`Unsupported in @panda styles: @${node.name}`);
     }

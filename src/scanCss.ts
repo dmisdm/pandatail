@@ -162,6 +162,8 @@ function walk(
         return;
       case "option":
       case "defaults":
+      case "compound":
+      case "slot":
       case "description":
         if (inPandaFile && rule.parent?.type === "root") {
           const parent =

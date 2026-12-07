@@ -406,3 +406,161 @@ test.each([
   expect(() => scanCss({ css: input, base: cwd, file })).toThrow(reason);
   expect(() => scanCss({ css: input, base: cwd, file })).toThrow(`${file}:1:`);
 });
+
+const slotRecipe = `
+  @panda recipe dialog {
+    @description "A modal dialog";
+    @slot backdrop { position: fixed; inset: 0; @apply bg-panel/50; }
+    @slot content {
+      @apply rounded-panel bg-panel;
+      &[data-state="open"] { opacity: 1; }
+    }
+    @option size sm { @slot content { max-width: 24rem; } }
+    @option size md { @slot content { max-width: 32rem; } @slot title { font-size: 1.5rem; } }
+    @option tone danger { @slot title { color: red; } }
+    @option solid true { @slot content { border-width: 2px; } }
+    @compound size=sm tone=danger { @slot content { border-color: red; } }
+    @compound size=md solid=true { @slot title { font-weight: 700; } }
+    @defaults { size: md; }
+  }
+`;
+
+test("@slot and @compound emit a typed slot recipe", () =>
+  withTemp(async (dir) => {
+    writeFileSync(
+      join(dir, css),
+      `@reference "./slots.panda.css";
+       @theme static { --color-panel: #ddeeff; --radius-panel: 9px; }`,
+    );
+    writeFileSync(join(dir, "slots.panda.css"), slotRecipe);
+    writeFileSync(
+      join(dir, "dialog.ts"),
+      `import { dialog } from "styled-system/recipes";
+       dialog({ size: "sm", tone: "danger", solid: true });
+       dialog({ size: "md", solid: false });`,
+    );
+    const project = await createPandatailProject({ cwd: dir, css, include: ["./dialog.ts"] });
+    const theme = project.config.theme as { slotRecipes?: Record<string, any>; recipes?: object };
+    expect(theme.slotRecipes?.dialog.slots).toEqual(["backdrop", "content", "title"]);
+    expect(theme.recipes?.dialog).toBeUndefined();
+    const result = buildProject(project);
+    expect(result.diagnostics).toEqual([]);
+    const outdir = join(dir, "styled-system");
+    const js = readFileSync(join(outdir, "recipes/dialog.js"), "utf8");
+    const dts = readFileSync(join(outdir, "recipes/dialog.d.ts"), "utf8");
+    expect(js).toContain("compoundVariants");
+    expect(dts).toMatch(/backdrop/);
+    expect(dts).toMatch(/title/);
+    expect(dts).toMatch(/size\??: .*sm/);
+    expect(dts).toMatch(/tone\??: .*danger/);
+    expect(dts).toMatch(/solid\??: .*boolean|solid\??: .*true/);
+    const mod = (await import(join(outdir, "recipes/dialog.js"))) as {
+      dialog: (props?: object) => Record<string, string>;
+    };
+    const classes = mod.dialog({ size: "sm", tone: "danger", solid: true });
+    expect(Object.keys(classes).sort()).toEqual(["backdrop", "content", "title"]);
+    expect(classes.content).toContain("dialog__content");
+    expect(classes.content).toContain("dialog__content--size_sm");
+    expect(classes.title).toContain("dialog__title--tone_danger");
+    expect(classes.content).toContain("dialog__content--compound__size_sm__tone_danger");
+    expect(mod.dialog({ size: "md", solid: true }).title).toContain(
+      "dialog__title--compound__size_md__solid_true",
+    );
+    expect(mod.dialog({ size: "md", solid: false }).title).not.toContain("compound");
+    const output = readFileSync(result.cssPath!, "utf8");
+    expect(output).toContain("position: fixed");
+    expect(output).toContain("max-width: 24rem");
+    expect(output).toContain("max-width: 32rem");
+    expect(output).toContain("border-color: red");
+    expect(output).toContain("border-width: 2px");
+    expect(output).toContain("font-weight: 700");
+    expect(output).toMatch(/\[data-state=["']?open["']?\]/);
+  }));
+
+test("a recipe without @slot keeps the plain recipe shape and supports @compound", () => {
+  const { panda } = scanCss({
+    css: `@panda recipe card {
+      padding: 1rem;
+      @option tone danger { color: red; }
+      @option size sm { padding: 0; }
+      @compound tone=danger size=sm { margin: 0; }
+    }`,
+    base: cwd,
+    file: join(cwd, "plain.css"),
+  });
+  expect(panda?.theme.slotRecipes).toBeUndefined();
+  expect(panda?.theme.recipes?.card?.compoundVariants).toEqual([
+    { tone: "danger", size: "sm", css: { margin: "0" } },
+  ]);
+});
+
+test("slots keep first-appearance order and merge repeats", () => {
+  const { panda } = scanCss({
+    css: `@panda recipe d {
+      @slot b { color: red; }
+      @slot a { color: blue; }
+      @slot b { color: green; margin: 0; }
+      @option x y { @slot c { top: 0; } @slot a { left: 0; } }
+    }`,
+    base: cwd,
+    file: join(cwd, "order.css"),
+  });
+  const recipe = panda?.theme.slotRecipes?.d as any;
+  expect(recipe.slots).toEqual(["b", "a", "c"]);
+  expect(recipe.base).toEqual({ b: { color: "green", margin: "0" }, a: { color: "blue" } });
+  expect(recipe.variants.x.y).toEqual({ c: { top: "0" }, a: { left: "0" } });
+});
+
+test.each([
+  [
+    "@panda recipe d { color: red; @slot a { color: blue; } }",
+    "Declarations in a slot recipe belong inside an @slot block",
+  ],
+  [
+    "@panda recipe d { @slot a { color: blue; } &:hover { color: red; } }",
+    "Declarations in a slot recipe belong inside an @slot block",
+  ],
+  [
+    "@panda recipe d { @slot a { color: blue; } @option x y { color: red; } }",
+    "Declarations in a slot recipe belong inside an @slot block",
+  ],
+  [
+    "@panda recipe d { @option x y { @slot a { color: blue; } } @compound x=y { color: red; } }",
+    "Declarations in a slot recipe belong inside an @slot block",
+  ],
+  ["@panda recipe d { @slot a { @slot b { color: red; } } }", "@slot must be directly inside"],
+  ["@panda text-style t { @slot a { color: red; } }", "@slot must be directly inside"],
+  ["@panda layer-style t { @slot a { color: red; } }", "@slot must be directly inside"],
+  ["@panda animation-style t { @slot a { color: red; } }", "@slot must be directly inside"],
+  ["@panda recipe d { @slot { color: red; } }", "Expected @slot <name> { … }"],
+  ["@panda recipe d { @slot a b { color: red; } }", "Expected @slot <name> { … }"],
+  ["@panda recipe d { @slot a; }", "Expected @slot <name> { … }"],
+  ["@panda recipe d { @slot a.b { color: red; } }", "Expected @slot <name> { … }"],
+  ["@panda recipe d { @compound { color: red; } }", "Expected @compound"],
+  ["@panda recipe d { @compound size=sm; }", "Expected @compound"],
+  [
+    "@panda recipe d { @option size sm { color: red; } @compound size=lg { color: red; } }",
+    "Recipe d has no option size lg",
+  ],
+  [
+    "@panda recipe d { @compound size=sm { color: red; } }",
+    "Recipe d has no option size sm",
+  ],
+  ["@panda recipe d { @option size sm { color: red; } @compound size { color: red; } }", "Expected @compound <axis>=<value> pairs"],
+  [
+    "@panda recipe d { @option size sm { color: red; } @compound size=sm size=sm { color: red; } }",
+    "Duplicate @compound axis: size",
+  ],
+])("invalid slot syntax is reported: %s", (input, reason) => {
+  const file = join(cwd, "invalid.css");
+  expect(() => scanCss({ css: input, base: cwd, file })).toThrow(reason);
+});
+
+test.each(["slot a { color: red; }", "compound size=sm { color: red; }"])(
+  "a top-level @%s in a Panda stylesheet is reported",
+  (rule) => {
+    const diagnostics = checkPandaDocument(`@${rule}`, join(cwd, "stray.panda.css"));
+    expect(diagnostics.map((issue) => issue.code)).toEqual(["panda-syntax"]);
+    expect(diagnostics[0]?.message).toContain("must be inside an @panda recipe");
+  },
+);

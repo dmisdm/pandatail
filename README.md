@@ -138,9 +138,9 @@ The companion language server can jump from either import to the actual workspac
 ## Experimental `@panda` CSS config
 
 Use Tailwind's `@theme` for individual design tokens and `@panda` to compose them into named
-text, layer, and animation styles or component recipes. Use native Tailwind `@apply` to reuse a
+text, layer, and animation styles or component recipes, including multi-part slot recipes (`@slot`) and `@compound` variants. Use native Tailwind `@apply` to reuse a
 utility's full style (for example, `@apply text-title font-semibold;`). The [complete `@panda` reference](docs/panda-css.md)
-covers each form, nesting, recipe defaults, JSON config, and examples. The companion uses the same
+covers each form, nesting, recipes, slots, compound variants, JSON config, and examples. The companion uses the same
 reference for editor hover help.
 
 Studio receives these entries through Panda's live design-system spec. Surface names and descriptions
@@ -162,7 +162,7 @@ pandatail check --shadcn --cwd packages/ui --warnings-as-errors
 pandatail check --css src/app.css --json
 ```
 
-It reports malformed blocks, unsupported nesting, invalid recipe defaults, duplicate options, and
+It reports malformed blocks, unsupported nesting, invalid recipe defaults and `@compound` options, misplaced `@slot` blocks, duplicate options, and
 unknown `@apply` utilities with file and line/column ranges. It checks named composition references
 (`layer-style`, `text-style`, `animation-style`), explicit `token(path)` references against the merged
 Panda theme, and Panda's diagnostics for the scanned source files. It warns on unknown property names inside `@panda`
@@ -304,7 +304,7 @@ Pandatail's project loader uses the project-level `@panda config` JSON files.
 ## Changes in 0.6.0
 
 - `--shadcn` discovers the Tailwind entry stylesheet from `components.json`.
-- Experimental `@panda` CSS supports recipes, text/layer/animation styles, and a JSON config reference.
+- Experimental `@panda` CSS supports recipes (including slot recipes and compound variants), text/layer/animation styles, and a JSON config reference.
 - `pandatail check` validates the DSL and project references. Vite runs the checks automatically and reports errors through its dev overlay.
 - The companion language server adds `@panda` completion, hover help, and live syntax diagnostics.
 

@@ -10,7 +10,7 @@ Pandatail reads these directives from your Tailwind v4 entry stylesheet and the 
 
 Place `@panda` at the top level. Choose `text-style` for typography, `layer-style` for visual compositions, `animation-style` for motion styles, or `recipe` for component styles with variants. `@panda config "./panda.json";` is the only statement form.
 
-Blocks accept CSS declarations, Tailwind `@apply`, and nested selectors or queries. Add `@description "…";` directly inside a block for metadata. `@option` and `@defaults` belong directly inside a recipe.
+Blocks accept CSS declarations, Tailwind `@apply`, and nested selectors or queries. Add `@description "…";` directly inside a block for metadata. `@option`, `@compound`, `@defaults`, and `@slot` belong inside a recipe (`@slot` also inside `@option` and `@compound`).
 
 ## `text-style`
 
@@ -78,7 +78,7 @@ Group reusable animation or transition declarations. Use it as `css({ animationS
 @panda recipe <name> { … }
 ```
 
-Define a named component style. Declarations and CSS nesting directly inside the recipe form its base. `@option <axis> <value> { … }` adds a variant, and `@defaults { axis: value; }` selects defaults. Use the generated `styled-system/recipes` API, e.g. `card({ density: "compact" })`.
+Define a named component style. Declarations and CSS nesting directly inside the recipe form its base. `@option <axis> <value> { … }` adds a variant, `@compound <axis>=<value> … { … }` styles a combination of variants, and `@defaults { axis: value; }` selects defaults. A recipe that uses `@slot` is a slot recipe for multi-part components. Use the generated `styled-system/recipes` API, e.g. `card({ density: "compact" })`.
 
 ```css
 @panda recipe card {
@@ -97,7 +97,69 @@ Define a named component style. Declarations and CSS nesting directly inside the
 }
 ```
 
-Recipe names aren't dotted and must start with a letter or underscore. Use `@panda config` for slot recipes, compound variants, or other options without CSS shorthand.
+Recipe names aren't dotted and must start with a letter or underscore. Use `@panda config` for other options without CSS shorthand, such as `staticCss`.
+
+## `@slot`
+
+```css
+@slot <name> { … }
+```
+
+Style one part of a multi-part component, such as Ark UI's `Dialog.Backdrop` and `Dialog.Content`. Use `@slot` directly inside a recipe, `@option`, or `@compound`. A recipe containing any `@slot` is a slot recipe, emitted as a Panda slot recipe. Use the generated function as `dialog({ size: "sm" })`, which returns a class name for each slot.
+
+```css
+@panda recipe dialog {
+  @description "A modal dialog";
+  @slot backdrop {
+    position: fixed;
+    inset: 0;
+    @apply bg-black/50;
+  }
+  @slot content {
+    @apply rounded-xl bg-background;
+    &[data-state="open"] {
+      opacity: 1;
+    }
+  }
+  @option size sm {
+    @slot content {
+      max-width: 24rem;
+    }
+  }
+  @option size md {
+    @slot content {
+      max-width: 32rem;
+    }
+  }
+  @defaults {
+    size: md;
+  }
+}
+```
+
+Slots are listed in order of first appearance: the base, then each `@option`, then each `@compound`. Repeating a slot in the same block merges its styles, and later declarations win. In a slot recipe, declarations and nested rules must be inside an `@slot` block, not directly in the recipe, `@option`, or `@compound`. Slot names use letters, digits, underscores, and hyphens. `@slot` can't be nested in another `@slot`, and isn't available in text, layer, or animation styles.
+
+## `@compound`
+
+```css
+@compound <axis>=<value> <axis>=<value> … { … }
+```
+
+Add styles that apply only when every listed option is selected. Use it directly inside a recipe. Each pair must match an `@option` declared in the same recipe, and at least one pair is required. The block takes the same content as the recipe base: declarations in a plain recipe, `@slot` blocks in a slot recipe. It emits Panda's `compoundVariants`.
+
+```css
+@panda recipe alert {
+  @slot root { padding: 1rem; }
+  @slot icon { width: 1rem; }
+  @option size sm { @slot root { padding: 0.5rem; } }
+  @option tone danger { @slot root { color: red; } }
+  @compound size=sm tone=danger {
+    @slot root { border-color: red; }
+  }
+}
+```
+
+An option value of `true` or `false` is a boolean variant, so `@option solid true { … }` is selected with `solid: true` and `@compound solid=true …` matches it.
 
 ## `config`
 
@@ -105,7 +167,7 @@ Recipe names aren't dotted and must start with a letter or underscore. Use `@pan
 @panda config "./panda.json";
 ```
 
-Load a plain Panda JSON config. The path is relative to the stylesheet with the directive, but settings such as `include` and `outdir` still resolve from the consuming project root. Use `@source` in shared CSS to declare scan paths relative to that stylesheet. JSON can define semantic tokens, slot recipes, compound variants, `staticCss`, `strictTokens`, etc. Use a JS/TS config for JavaScript-backed transforms.
+Load a plain Panda JSON config. The path is relative to the stylesheet with the directive, but settings such as `include` and `outdir` still resolve from the consuming project root. Use `@source` in shared CSS to declare scan paths relative to that stylesheet. JSON can define semantic tokens, `staticCss`, `strictTokens`, etc. Use a JS/TS config for JavaScript-backed transforms.
 
 Pandatail merges distinct config files in the order their directives are first encountered, including in `@import` and `@reference`d stylesheets. Put the consuming project's `@panda config` after its imports to override settings from the shared stylesheet. Precedence, from lowest to highest: Panda presets → Tailwind and `@panda` styles → JSON configs → explicit Panda config → explicit CLI or API options. The standalone `tailwindPreset()` API reads the styles and recipes, not the project-level JSON configs.
 
@@ -115,7 +177,7 @@ Pandatail merges distinct config files in the order their directives are first e
 @description "…";
 ```
 
-Attach a description to a text, layer, or animation style, or to a recipe. Use a single quoted string and no block. At most one is allowed, directly inside the `@panda` block (not inside `@option`, a selector, or a query).
+Attach a description to a text, layer, or animation style, or to a recipe (plain or slot). Use a single quoted string and no block. At most one is allowed, directly inside the `@panda` block (not inside `@option`, a selector, or a query).
 
 ## `@option`
 
@@ -123,7 +185,7 @@ Attach a description to a text, layer, or animation style, or to a recipe. Use a
 @option <axis> <value> { … }
 ```
 
-Declare a variant directly inside a recipe. Repeat for each option on an axis, e.g. `@option size small { padding: 0.5rem; }`. An axis/value pair can't appear twice. The block accepts the same declarations, selectors, and queries as the recipe base, but not recipe metadata.
+Declare a variant directly inside a recipe. Repeat for each option on an axis, e.g. `@option size small { padding: 0.5rem; }`. An axis/value pair can't appear twice. The block accepts the same declarations, selectors, and queries as the recipe base, but not recipe metadata. In a slot recipe it contains only `@slot` blocks. The values `true` and `false` map to Panda's boolean variants.
 
 ## `@defaults`
 
@@ -133,7 +195,7 @@ Declare a variant directly inside a recipe. Repeat for each option on an axis, e
 }
 ```
 
-Choose default variants directly inside a recipe, e.g. `@defaults { size: small; density: regular; }`. Each entry must match a declared `@option` in that recipe. One default per axis; these declarations aren't CSS properties.
+Choose default variants directly inside a recipe, e.g. `@defaults { size: small; density: regular; }`. Each entry must match a declared `@option` in that recipe, for plain and slot recipes alike. One default per axis; these declarations aren't CSS properties.
 
 ## `@apply`
 
